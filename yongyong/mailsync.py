@@ -4,7 +4,8 @@
 아이디가 ...@gmail.com 이면 Gmail(받은편지함·보낸편지함만), 아니면 네이버.
   python3 mailsync.py test 아이디      로그인되는지 확인
   python3 mailsync.py sync 아이디      새 메일 가져오기 (처음엔 전체, 다음부터는 새 메일만)
-  python3 mailsync.py setup 주소@gmail.com   상담 접수 메일 연결 (Gmail 또는 구글 워크스페이스 회사 주소, 처음 한 번)"""
+  python3 mailsync.py setup 주소@gmail.com   상담 접수 메일 연결 (Gmail 또는 구글 워크스페이스 회사 주소, 처음 한 번)
+  python3 mailsync.py forward 주소@gmail.com 앱 비밀번호 없이: 그 주소 메일을 네이버로 자동 전달해 두고 네이버에서 골라 읽기"""
 import base64
 import email
 import imaplib
@@ -168,6 +169,13 @@ if __name__ == "__main__":
         c.logout()
     elif len(a) == 2 and a[0] == "sync":
         sync(a[1])
+    elif len(a) == 2 and a[0] == "forward" and "@" in a[1]:  # 앱 비밀번호 없이: 그 주소로 온 메일을 네이버로 자동 전달해서 읽기
+        intake = Path(__file__).resolve().parent / "data" / "intake_mail.json"
+        intake.parent.mkdir(exist_ok=True)
+        intake.write_text(json.dumps({"id": a[1].lower(), "via": "naver"}) + "\n")
+        print("✅ %s 로 온 메일을 네이버 메일에서 찾아 상담 접수로 처리할게요.\n"
+              "   Gmail 설정 → 전달 및 POP/IMAP → 전달 주소 추가 → 네이버 주소 → 네이버로 온 확인 코드 입력 → "
+              "'받은 메일 사본을 … 에게 전달' 선택 → 저장" % a[1].lower())
     elif len(a) == 2 and a[0] == "setup" and "@" in a[1]:  # Gmail 또는 구글 워크스페이스 회사 주소
         intake = Path(__file__).resolve().parent / "data" / "intake_mail.json"
         intake.parent.mkdir(exist_ok=True)

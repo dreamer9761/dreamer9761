@@ -607,18 +607,28 @@ DRAFT_PROMPT = """제휴 추천으로 들어온 신규 상담 고객에게 보�
 
 
 def _intake_new_mails(first_run_days=3):
-    """상담 접수 Gmail 받은편지함에 새로 들어온 메일 (처음 켤 때는 최근 3일 것만)."""
+    """상담 접수 메일함에 새로 들어온 메일 (처음 켤 때는 최근 3일 것만).
+    Gmail 직접 연결이면 gmail:INBOX, '네이버로 자동 전달' 방식이면 네이버 메일 중 받는 사람이 접수 주소인 것."""
     import sqlite3
     con = sqlite3.connect(DATA / "mail.db")
+    conf = _json_file(INTAKE_MAIL, {})
+    if conf.get("via") == "naver":
+        addr = conf.get("id", "").lower()
+        local, _, domain = addr.partition("@")
+        nodot = local.replace(".", "") + "@" + domain  # Gmail 은 주소의 점을 무시함
+        where, args = "path LIKE 'naver:%' AND (lower(recipients) LIKE ? OR lower(replace(recipients, '.', '')) LIKE ?)", \
+            ["%" + addr + "%", "%" + nodot.replace(".", "") + "%"]
+    else:
+        where, args = "path LIKE 'gmail:INBOX/%'", []
     state = _json_file(INTAKE_STATE, {})
     last = state.get("rowid")
     if last is None:
         since = time.strftime("%Y-%m-%d", time.localtime(time.time() - first_run_days * 86400))
-        rows = con.execute("SELECT rowid, date, sender, recipients, subject, body FROM mail WHERE path LIKE 'gmail:INBOX/%' "
-                           "AND date >= ? ORDER BY rowid", (since,)).fetchall()
+        rows = con.execute(f"SELECT rowid, date, sender, recipients, subject, body FROM mail WHERE {where} "
+                           "AND date >= ? ORDER BY rowid", (*args, since)).fetchall()
     else:
-        rows = con.execute("SELECT rowid, date, sender, recipients, subject, body FROM mail WHERE path LIKE 'gmail:INBOX/%' "
-                           "AND rowid > ? ORDER BY rowid", (last,)).fetchall()
+        rows = con.execute(f"SELECT rowid, date, sender, recipients, subject, body FROM mail WHERE {where} "
+                           "AND rowid > ? ORDER BY rowid", (*args, last)).fetchall()
     top = con.execute("SELECT max(rowid) FROM mail").fetchone()[0] or 0
     return rows, top
 
@@ -682,11 +692,17 @@ def intake_watch():
     """상담 접수 Gmail 을 10분마다 확인해서 새 메일을 처리한다. 로그인이 거절되면 멈춘다 (계정 보호조치 방지)."""
     while True:
         time.sleep(INTAKE_SEC)
-        user = _json_file(INTAKE_MAIL, {}).get("id", "")
+        conf = _json_file(INTAKE_MAIL, {})
+        user = conf.get("id", "")
         if not user or INTAKE_PAUSED.exists():
             continue
         try:
-            p = subprocess.run([sys.executable, str(HERE / "mailsync.py"), "sync", user], capture_output=True, text=True, timeout=1800)
+            if conf.get("via") == "naver":  # Gmail → 네이버 자동 전달: 네이버 메일을 새로 가져온 뒤 그중 접수 메일만 처리
+                if NAVER_MAIL.exists() and not NAVER_PAUSED.exists():
+                    sync_naver_mail(announce=False)
+                p = subprocess.CompletedProcess([], 0)
+            else:
+                p = subprocess.run([sys.executable, str(HERE / "mailsync.py"), "sync", user], capture_output=True, text=True, timeout=1800)
             if p.returncode == 2:
                 INTAKE_PAUSED.write_text(time.strftime("%Y-%m-%d %H:%M"))
                 _intake_notify("⚠️ 상담 접수 Gmail 에 로그인이 안 돼서 확인을 멈췄어요. 새 앱 비밀번호로 "
