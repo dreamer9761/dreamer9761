@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """스마트로보코리아 전용 '온라인 판매 계정 정상화 컨설팅 용역 계약서' (고객별 워드 → 다운로드 폴더, 대화창에서 PDF 로도 받기).
-구성: 본문(제1조~제17조) + 서명란, 별지1 주요 조건 확인서(고객이 항목마다 체크·서명), 별지2 개인정보 수집·이용 동의서, 별지3 제출 자료 목록.
+구성: 본문(제1조~제17조) + 서명란, 별지1 주요 조건 확인서(고객이 항목마다 체크·서명), 별지2 개인정보 수집·이용 동의서, 별지3 첨부 서류·제출 자료.
+모든 쪽에 로고(머리글)·CONFIDENTIAL·워터마크·계약번호·쪽 번호. 워드와 함께 같은 모양의 PDF 도 만든다 (전자서명 서비스에 올리기 좋음).
 ※ 초안 양식이에요. 처음 쓰기 전에 변호사 검토를 받으세요.
   python3 contract.py 고객번호_또는_이름          cases.json 의 고객 정보로 계약서 작성
   python3 contract.py blank                       빈 양식 (검토용)
+  python3 contract.py logo 로고파일.png            회사 로고 넣기 (머리글에 들어감)
   python3 contract.py company 항목 값             우리 회사 정보 (항목: name ceo biz_no address phone email bank)
   python3 contract.py company                     지금 저장된 회사 정보 보기"""
 import datetime as dt
@@ -15,9 +17,11 @@ import cases
 
 HERE = Path(__file__).resolve().parent
 COMPANY = HERE / "data" / "company.json"
+LOGO = HERE / "data" / "logo.png"  # 회사 로고 (python3 contract.py logo 파일경로 로 넣기, 없으면 글자 로고)
+WATERMARK = "SMART ROBO KOREA"
 DEFAULT_COMPANY = {"name": "스마트로보코리아", "ceo": "", "biz_no": "", "address": "", "phone": "", "email": "", "bank": ""}
 BLANK = "＿＿＿＿＿＿＿＿"
-BOX = "☐"
+BOX = "□"  # 한글 글꼴에 다 있는 네모 (☐ 는 없는 글꼴이 많음)
 
 
 def company():
@@ -114,7 +118,7 @@ CHECKS = [
     "용역 기간 동안 다른 업체에 같은 건을 맡기거나 임의로 소명하지 않겠습니다. (제7조제3항)",
     "제공하는 자료와 정보는 사실이며, 법령이나 플랫폼 정책을 회피할 목적으로 이용하지 않겠습니다. (제7조제4항)",
 ]
-CHECK_OPTIONAL = "[선택] 저를 알아볼 수 없도록 가공한 사례로 활용하는 것에 동의합니다. (제13조제2항)   ☐ 동의   ☐ 동의하지 않음"
+CHECK_OPTIONAL = "[선택] 저를 알아볼 수 없도록 가공한 사례로 활용하는 것에 동의합니다. (제13조제2항)   □ 동의   □ 동의하지 않음"
 
 PRIVACY = [
     ("수집 항목", "성명, 상호, 사업자등록번호, 연락처(전화·이메일), 판매 계정 정보(판매자 ID 등), 정지·제재 관련 자료, 입금 정보"),
@@ -131,12 +135,180 @@ MATERIALS = ["플랫폼의 정지·제재 안내 화면 캡처 또는 안내 메
              "그 밖에 을이 요청하는 자료: " + BLANK]
 
 
-def make(key=None):
+def content(c, co, cid):
+    """계약서 내용을 블록 목록으로: ("title"|"center"|"note"|"h"|"p", 글) / ("table", 행들) / ("break",)."""
+    t = terms(c, co)
+    b = [("title", "온라인 판매 계정 정상화 컨설팅 용역 계약서"),
+         ("center", f"계약번호: {cid or BLANK}" + (f"    추천(제휴) 코드: {c['code']}" if c.get("code") else "")),
+         ("note", "※ 기본 사항은 을이 미리 채웠습니다. 계약서와 별지1~3을 읽어 보시고, 별지1의 각 항목에 체크(✓)한 뒤 "
+                  "서명란과 각 별지에 서명해 주세요. 사업자등록증 사본을 함께 첨부해 주세요. 궁금한 점은 서명 전에 을에게 물어보세요.")]
+    for title, body in clauses(t):
+        b.append(("h", title))
+        b += [("p", line) for line in body]
+    b += [("h", "특약 사항"), ("p", "(특약이 있으면 적고, 없으면 \"없음\")  " + BLANK * 3),
+          ("p", "이 계약을 증명하기 위하여 갑과 을이 서명(날인)하고, 전자서명으로 체결한 경우 전자 문서를 각자 보관한다."),
+          ("center", f"계약일:  {dt.date.today():%Y년 %m월 %d일}" if cid else "계약일:        년        월        일"),
+          ("table", [("", "갑 (고객)", "을 (회사)"),
+                     ("상호", c.get("company") or BLANK, co["name"]),
+                     ("사업자등록번호", c.get("biz_no") or BLANK, co.get("biz_no") or BLANK),
+                     ("대표자(성명)", c.get("name") or BLANK, co.get("ceo") or BLANK),
+                     ("주소", BLANK, co.get("address") or BLANK),
+                     ("전화", c.get("phone") or BLANK, co.get("phone") or BLANK),
+                     ("이메일", c.get("email") or BLANK, co.get("email") or BLANK),
+                     ("서명", "\n\n(서명)", "\n\n(서명)")]),
+          ("break",), ("title", "[별지1] 주요 조건 확인서"),
+          ("p", "갑은 계약서를 직접 읽고 아래 내용을 확인하였으며, 각 항목 앞의 □에 체크(✓)합니다.")]
+    b += [("p", f"{BOX}  {i}. {line}") for i, line in enumerate(CHECKS, 1)]
+    b += [("p", CHECK_OPTIONAL), ("p", "위 내용을 충분히 설명 듣고 이해하였으며, 스스로 판단하여 이 계약을 체결합니다."),
+          ("center", "확인일:        년        월        일"),
+          ("center", "갑 (고객):  " + (c.get("name") or BLANK) + "                  (서명)"),
+          ("break",), ("title", "[별지2] 개인정보 수집·이용 동의서"),
+          ("p", f"{co['name']}은(는) 「개인정보 보호법」 제15조에 따라 아래와 같이 개인정보를 수집·이용하고자 합니다."),
+          ("table", [("구분", "내용")] + PRIVACY),
+          ("p", "위와 같이 개인정보를 수집·이용하는 것에 동의합니까?      □ 동의합니다      □ 동의하지 않습니다"),
+          ("center", "동의일:        년        월        일"),
+          ("center", "정보주체(갑):  " + (c.get("name") or BLANK) + "                  (서명)"),
+          ("break",), ("title", "[별지3] 첨부 서류와 제출 자료"),
+          ("p", "■ 계약할 때 첨부 (필수): 사업자등록증 사본 1부 (개인이면 신분 확인이 가능한 서류로 대신합니다)"),
+          ("p", "■ 착수 전까지 제출: 아래 자료를 모두 받은 날(입금 후)이 착수일이 되며, 그날부터 6개월 보장 기간이 시작됩니다."),
+          ("table", [("번호", "자료", "제출일")] + [(str(i), m, "") for i, m in enumerate(MATERIALS, 1)]),
+          ("center", "착수일(을이 기재):        년        월        일")]
+    return b
+
+
+def _out_path(c):
+    out_dir = Path.home() / "Downloads"
+    out_dir.mkdir(exist_ok=True)
+    who = c.get("company") or c.get("name") or "빈양식"
+    safe = "".join(ch for ch in who if ch.isalnum() or ch in "-_")
+    return out_dir / f"계약서_{safe}_{dt.date.today():%Y%m%d}.docx"
+
+
+def render_docx(blocks, out, cid):
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+    from docx.oxml import parse_xml
     from docx.oxml.ns import qn
-    from docx.shared import Pt
+    from docx.shared import Cm, Pt, RGBColor
 
+    doc = Document()
+    st = doc.styles["Normal"]
+    st.font.name, st.font.size = "Apple SD Gothic Neo", Pt(10)
+    st.element.rPr.rFonts.set(qn("w:eastAsia"), "Apple SD Gothic Neo")
+    center = WD_ALIGN_PARAGRAPH.CENTER
+    # 머리글: 로고(또는 글자 로고) + CONFIDENTIAL, 그리고 모든 쪽 가운데 비스듬한 워터마크
+    hp = doc.sections[0].header.paragraphs[0]
+    if LOGO.exists():
+        hp.add_run().add_picture(str(LOGO), height=Cm(0.9))
+    else:
+        r = hp.add_run("SMART ROBO KOREA  스마트로보코리아")
+        r.bold, r.font.size, r.font.color.rgb = True, Pt(10), RGBColor(0x2F, 0x9E, 0x6C)
+    r = hp.add_run("\t\tCONFIDENTIAL")
+    r.bold, r.font.size, r.font.color.rgb = True, Pt(10), RGBColor(0xC0, 0x1F, 0x2F)
+    wm = parse_xml(
+        '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><w:pict>'
+        '<v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136" adj="10800" path="m@7,l@8,m@5,21600l@6,21600e">'
+        '<v:path textpathok="t" o:connecttype="custom"/><v:textpath on="t" fitshape="t"/></v:shapetype>'
+        '<v:shape id="SRKWaterMark" o:spid="_x0000_s1025" type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;'
+        'width:480pt;height:80pt;rotation:315;z-index:-251654144;mso-position-horizontal:center;mso-position-horizontal-relative:margin;'
+        'mso-position-vertical:center;mso-position-vertical-relative:margin" o:allowincell="f" fillcolor="#d9d9d9" stroked="f">'
+        '<v:fill opacity=".35"/><v:textpath style="font-family:&quot;Arial&quot;;font-size:1pt" string="%s"/></v:shape></w:pict></w:r>' % WATERMARK)
+    hp._p.append(wm)
+    fp = doc.sections[0].footer.paragraphs[0]
+    fp.text = f"스마트로보코리아 · 계약번호 {cid or '-'} · 무단 복제·배포 금지"
+    fp.alignment = center
+    fp.runs[0].font.size = Pt(8)
+
+    for kind, *rest in blocks:
+        if kind == "break":
+            doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+        elif kind == "title":
+            doc.add_heading(rest[0], level=1).alignment = center
+        elif kind == "h":
+            doc.add_heading(rest[0], level=3)
+        elif kind == "table":
+            rows = rest[0]
+            tb = doc.add_table(rows=len(rows), cols=len(rows[0]))
+            tb.style = "Table Grid"
+            for r, vals in zip(tb.rows, rows):
+                for cell, v in zip(r.cells, vals):
+                    cell.text = v
+        else:
+            para = doc.add_paragraph(rest[0])
+            if kind == "center":
+                para.alignment = center
+            elif kind == "note":
+                para.runs[0].italic = True
+    doc.save(out)
+
+
+def render_pdf(blocks, out, cid):
+    """워터마크·로고·CONFIDENTIAL·쪽 번호가 모든 쪽에 들어간 PDF (대화창 'PDF 받기' 도 이 파일을 씀)."""
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    import convert
+
+    font = convert._pdf_font()
+    W, H = A4
+    green, red = colors.HexColor("#2F9E6C"), colors.HexColor("#C01F2F")
+    base = ParagraphStyle("p", fontName=font, fontSize=9.5, leading=14, wordWrap="CJK", spaceAfter=3)
+    styles = {"p": base, "note": ParagraphStyle("n", parent=base, textColor=colors.HexColor("#555555"), fontSize=9),
+              "center": ParagraphStyle("c", parent=base, alignment=1, spaceBefore=6),
+              "h": ParagraphStyle("h", parent=base, fontSize=10.5, textColor=green, spaceBefore=8, spaceAfter=3),
+              "title": ParagraphStyle("t", parent=base, fontSize=16, leading=22, alignment=1, spaceAfter=6)}
+
+    def page(canvas, doc_):
+        canvas.saveState()
+        canvas.setFillColor(colors.Color(0.6, 0.6, 0.6, alpha=0.18))  # 워터마크
+        canvas.setFont(font, 54)
+        canvas.translate(W / 2, H / 2)
+        canvas.rotate(45)
+        canvas.drawCentredString(0, 0, WATERMARK)
+        canvas.restoreState()
+        canvas.saveState()  # 머리글
+        if LOGO.exists():
+            canvas.drawImage(str(LOGO), 18 * mm, H - 17 * mm, height=9 * mm, width=30 * mm, preserveAspectRatio=True, mask="auto", anchor="w")
+        else:
+            canvas.setFillColor(green)
+            canvas.setFont(font, 10)
+            canvas.drawString(18 * mm, H - 14 * mm, "SMART ROBO KOREA  스마트로보코리아")
+        canvas.setFillColor(red)
+        canvas.setFont(font, 10)
+        canvas.drawRightString(W - 18 * mm, H - 14 * mm, "CONFIDENTIAL")
+        canvas.setStrokeColor(colors.HexColor("#BBBBBB"))
+        canvas.line(18 * mm, H - 17 * mm, W - 18 * mm, H - 17 * mm)
+        canvas.setFillColor(colors.HexColor("#777777"))  # 바닥글
+        canvas.setFont(font, 8)
+        canvas.drawCentredString(W / 2, 10 * mm, f"스마트로보코리아 · 계약번호 {cid or '-'} · {doc_.page}쪽 · 무단 복제·배포 금지")
+        canvas.restoreState()
+
+    story = []
+    for kind, *rest in blocks:
+        if kind == "break":
+            story.append(PageBreak())
+        elif kind == "table":
+            rows = [[Paragraph(escape(v).replace("\n", "<br/>"), base) for v in r] for r in rest[0]]
+            n = len(rows[0])
+            widths = [40 * mm] + [(W - 36 * mm - 40 * mm) / (n - 1)] * (n - 1) if n > 2 else [35 * mm, W - 36 * mm - 35 * mm]
+            if n == 3 and rest[0][0][0] == "번호":
+                widths = [14 * mm, W - 36 * mm - 14 * mm - 30 * mm, 30 * mm]
+            tb = Table(rows, colWidths=widths)
+            tb.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#999999")),
+                                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8F5EE")),
+                                    ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+            story += [Spacer(1, 3 * mm), tb, Spacer(1, 3 * mm)]
+        else:
+            story.append(Paragraph(escape(rest[0]), styles.get(kind, base)))
+    SimpleDocTemplate(str(out), pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=24 * mm, bottomMargin=18 * mm,
+                      title="계정 정상화 컨설팅 용역 계약서", author="스마트로보코리아").build(story, onFirstPage=page, onLaterPages=page)
+
+
+def make(key=None):
     if key:
         cid = cases.find(key)
         if not cid:
@@ -144,90 +316,10 @@ def make(key=None):
         c = cases.load()["cases"][cid]
     else:
         cid, c = "", {}
-    co = company()
-    t = terms(c, co)
-
-    doc = Document()
-    st = doc.styles["Normal"]
-    st.font.name, st.font.size = "Apple SD Gothic Neo", Pt(10)
-    st.element.rPr.rFonts.set(qn("w:eastAsia"), "Apple SD Gothic Neo")
-    center = WD_ALIGN_PARAGRAPH.CENTER
-
-    def heading(text, level=1):
-        h = doc.add_heading(text, level=level)
-        if level == 1:
-            h.alignment = center
-        return h
-
-    def page_break():
-        doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
-
-    def table(rows, widths=None):
-        tb = doc.add_table(rows=len(rows), cols=len(rows[0]))
-        tb.style = "Table Grid"
-        for r, vals in zip(tb.rows, rows):
-            for cell, v in zip(r.cells, vals):
-                cell.text = v
-        return tb
-
-    # ── 본문 ──
-    heading("온라인 판매 계정 정상화 컨설팅 용역 계약서")
-    doc.add_paragraph(f"계약번호: {cid or BLANK}" + (f"    추천(제휴) 코드: {c['code']}" if c.get("code") else "")).alignment = center
-    p = doc.add_paragraph("※ 계약서와 별지1~3을 모두 읽어 보시고, 궁금한 점은 서명 전에 을에게 물어보세요. "
-                          "별지1의 각 항목에 직접 체크(✓)하시고, 서명란과 각 별지에 서명 또는 날인해 주세요. "
-                          "날인하는 경우 장과 장 사이에 간인해 주세요.")
-    p.runs[0].italic = True
-    for title, body in clauses(t):
-        heading(title, level=3)
-        for line in body:
-            doc.add_paragraph(line)
-    heading("특약 사항", level=3)
-    doc.add_paragraph("(특약이 있으면 적고, 없으면 \"없음\")  " + BLANK * 3)
-    doc.add_paragraph("이 계약을 증명하기 위하여 계약서 2부를 작성하여 갑과 을이 서명(날인)하고 각 1부씩 보관한다.")
-    doc.add_paragraph("계약일:        년        월        일").alignment = center
-    table([("", "갑 (고객)", "을 (회사)"),
-           ("상호", c.get("company") or BLANK, co["name"]),
-           ("사업자등록번호", c.get("biz_no") or BLANK, co.get("biz_no") or BLANK),
-           ("대표자(성명)", c.get("name") or BLANK, co.get("ceo") or BLANK),
-           ("주소", BLANK, co.get("address") or BLANK),
-           ("전화 / 이메일", f"{c.get('phone') or BLANK} / {c.get('email') or BLANK}", f"{co.get('phone') or BLANK} / {co.get('email') or BLANK}"),
-           ("서명 또는 날인", "\n\n                              (인)", "\n\n                              (인)")])
-
-    # ── 별지1: 주요 조건 확인서 ──
-    page_break()
-    heading("[별지1] 주요 조건 확인서")
-    doc.add_paragraph("갑은 계약서를 직접 읽고 아래 내용을 확인하였으며, 각 항목 앞의 ☐에 체크(✓)합니다.")
-    for i, line in enumerate(CHECKS, 1):
-        doc.add_paragraph(f"{BOX}  {i}. {line}")
-    doc.add_paragraph(CHECK_OPTIONAL)
-    doc.add_paragraph("위 내용을 충분히 설명 듣고 이해하였으며, 스스로 판단하여 이 계약을 체결합니다.")
-    doc.add_paragraph("확인일:        년        월        일").alignment = center
-    doc.add_paragraph("갑 (고객):  " + (c.get("name") or BLANK) + "                         서명 또는 (인)").alignment = center
-
-    # ── 별지2: 개인정보 수집·이용 동의서 ──
-    page_break()
-    heading("[별지2] 개인정보 수집·이용 동의서")
-    doc.add_paragraph(f"{co['name']}은(는) 「개인정보 보호법」 제15조에 따라 아래와 같이 개인정보를 수집·이용하고자 합니다.")
-    table([("구분", "내용")] + PRIVACY)
-    doc.add_paragraph("")
-    doc.add_paragraph("위와 같이 개인정보를 수집·이용하는 것에 동의합니까?      ☐ 동의합니다      ☐ 동의하지 않습니다")
-    doc.add_paragraph("동의일:        년        월        일").alignment = center
-    doc.add_paragraph("정보주체(갑):  " + (c.get("name") or BLANK) + "                         서명 또는 (인)").alignment = center
-
-    # ── 별지3: 제출 자료 목록 ──
-    page_break()
-    heading("[별지3] 제출 자료 목록")
-    doc.add_paragraph("아래 자료를 모두 받은 날(입금 후)이 착수일이 되며, 그날부터 6개월 보장 기간이 시작됩니다.")
-    table([("번호", "자료", "제출일")] + [(str(i), m, "") for i, m in enumerate(MATERIALS, 1)])
-    doc.add_paragraph("")
-    doc.add_paragraph("착수일(을이 기재):        년        월        일").alignment = center
-
-    out_dir = Path.home() / "Downloads"
-    out_dir.mkdir(exist_ok=True)
-    who = c.get("company") or c.get("name") or "빈양식"
-    safe = "".join(ch for ch in who if ch.isalnum() or ch in "-_")
-    out = out_dir / f"계약서_{safe}_{dt.date.today():%Y%m%d}.docx"
-    doc.save(out)
+    blocks = content(c, company(), cid)
+    out = _out_path(c)
+    render_docx(blocks, out, cid)
+    render_pdf(blocks, out.with_suffix(".pdf"), cid)  # 워드보다 나중에 만들어서 'PDF 받기' 가 이 파일을 그대로 씀
     if cid:
         cases.update(cid, f"계약서 작성 {out.name}", status="계약대기" if c["status"] in ("접수", "안내발송") else c["status"],
                      contract=str(out))
@@ -244,6 +336,18 @@ if __name__ == "__main__":
             COMPANY.write_text(json.dumps(co, ensure_ascii=False, indent=1), encoding="utf-8")
         for k, v in co.items():
             print(f"{k}: {v or '(비어 있음)'}")
+    elif a[:1] == ["logo"] and len(a) == 2:
+        import shutil
+        src = Path(a[1]).expanduser()
+        if src.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+            sys.exit("로고는 PNG 또는 JPG 파일로 넣어 주세요.")
+        LOGO.parent.mkdir(exist_ok=True)
+        if src.suffix.lower() == ".png":
+            shutil.copy(src, LOGO)
+        else:
+            from PIL import Image
+            Image.open(src).save(LOGO)
+        print("로고를 넣었어요. 이제 계약서 머리글에 로고가 들어가요.")
     elif a[:1] == ["blank"]:
         print(f"빈 계약서 양식을 만들었어요: {make()}")
     elif a:
