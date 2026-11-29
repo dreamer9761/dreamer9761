@@ -2,11 +2,12 @@
 """제휴 상담(메일 접수·현금 결제) 고객 관리. 데이터: data/cases.json, 제휴 코드·수수료율: data/affiliate.json
 흐름: 접수 → 안내발송 → 계약대기 → 입금대기 → 입금완료 → 착수 → 해결 (또는 착수 6개월 뒤 미해결이면 결제액 30% 환불)
 6개월은 '착수일'(입금 + 필요 자료를 다 받은 날)부터. 고객 귀책(자료 미제출·연락두절·임의 진행 등)이면 환불 제외.
+금액: amount = 공급가액(부가세 별도). 입금액 = 공급가액 + 부가세 10%. 30% 환불은 입금액(부가세 포함) 기준, 수수료는 공급가액 기준.
   python3 cases.py list [상태]                       고객 목록 (상태: 진행 = 해결·종료 빼고 전부)
   python3 cases.py show 번호                         한 고객 자세히
   python3 cases.py new 이름 이메일 [코드]            새 고객 (메일 분석은 용용이가 자동으로)
-  python3 cases.py set 번호 항목 값                  고치기 (항목: name company biz_no email phone platform account issue code amount status note)
-  python3 cases.py paid 번호 금액 [YYYY-MM-DD]       입금 확인
+  python3 cases.py set 번호 항목 값                  고치기 (항목: name company biz_no email phone platform account issue code amount(공급가) status note receipt(세금계산서/현금영수증 발행))
+  python3 cases.py paid 번호 입금액 [YYYY-MM-DD]     입금 확인 (부가세 포함해서 받은 금액)
   python3 cases.py start 번호 [YYYY-MM-DD]           착수 (6개월 보장 시작)
   python3 cases.py resolve 번호 [YYYY-MM-DD]         해결 (계정 정상화)
   python3 cases.py refund 번호 [고객귀책사유]         6개월 미해결 → 30% 환불 대상으로 (사유를 쓰면 환불 제외로 기록)
@@ -26,8 +27,18 @@ DATA = HERE / "data" / "cases.json"
 AFFILIATE = HERE / "data" / "affiliate.json"
 GUARANTEE_MONTHS = 6
 REFUND_RATE = 0.30
+VAT_RATE = 0.10
+
+
+def vat(supply):
+    return round(supply * VAT_RATE)
+
+
+def total(c):
+    """받을(받은) 돈 = 공급가액 + 부가세."""
+    return c.get("amount", 0) + vat(c.get("amount", 0))
 STATUSES = ["접수", "안내발송", "계약대기", "입금대기", "입금완료", "착수", "해결", "환불대상", "환불완료", "종료"]
-FIELDS = ["name", "company", "biz_no", "email", "phone", "platform", "account", "issue", "code", "amount", "status", "note"]
+FIELDS = ["name", "company", "biz_no", "email", "phone", "platform", "account", "issue", "code", "amount", "status", "note", "receipt"]
 _lock = threading.Lock()
 
 
@@ -109,8 +120,8 @@ def commission(c):
     rate = info.get("rate")
     if not c.get("code") or rate is None or not c.get("paid_at"):
         return None
-    base = c.get("amount", 0) - (c.get("refund_amount", 0) if c.get("status") == "환불완료" else 0)
-    return round(base * rate / 100)
+    supply = c.get("amount", 0) * ((1 - REFUND_RATE) if c.get("status") == "환불완료" else 1)  # 수수료는 공급가액 기준
+    return round(supply * rate / 100)
 
 
 def describe(cid):
@@ -120,7 +131,8 @@ def describe(cid):
              f"건: {c.get('platform') or '-'} {c.get('account') or ''} {('· ' + c['issue']) if c.get('issue') else ''}".rstrip(),
              f"제휴 코드: {c.get('code') or '없음'}"]
     if c.get("amount"):
-        lines.append(f"결제액: {c['amount']:,}원" + (f" (입금 {c['paid_at']})" if c.get("paid_at") else " (입금 전)"))
+        lines.append(f"금액: 공급가 {c['amount']:,}원 + 부가세 {vat(c['amount']):,}원 = 입금액 {total(c):,}원"
+                     + (f" (입금 {c['paid_at']}, 증빙: {c.get('receipt') or '발행 전'})" if c.get("paid_at") else " (입금 전)"))
     if c.get("started"):
         d = deadline(c)
         left = (d - today()).days
@@ -175,7 +187,7 @@ def report(month=None):
     wb = Workbook()
     ws = wb.active
     ws.title = f"{month} 정산"
-    ws.append(["번호", "고객", "회사", "제휴 코드", "제휴사", "입금일", "결제액", "상태", "30% 환불", "수수료율(%)", "수수료"])
+    ws.append(["번호", "고객", "회사", "제휴 코드", "제휴사", "입금일", "공급가", "상태", "30% 환불", "수수료율(%)", "수수료(공급가 기준)"])
     for cell in ws[1]:
         cell.font = Font(bold=True)
     totals = {}
@@ -191,7 +203,7 @@ def report(month=None):
         t[0] += c.get("amount", 0)
         t[1] += fee or 0
     ws.append([])
-    ws.append(["코드별 합계", "", "", "", "", "", "결제액 합계", "", "", "", "수수료 합계"])
+    ws.append(["코드별 합계", "", "", "", "", "", "공급가 합계", "", "", "", "수수료 합계"])
     for code, (amt, fee) in totals.items():
         ws.append(["", "", "", code, codes.get(code, {}).get("partner", ""), "", amt, "", "", "", fee])
     for col, w in zip("ABCDEFGHIJK", (12, 10, 16, 12, 14, 12, 12, 10, 10, 11, 12)):
@@ -225,7 +237,12 @@ if __name__ == "__main__":
         update(cid, f"{a[2]} → {' '.join(a[3:])}", **{a[2]: " ".join(a[3:])})
         print(describe(cid))
     elif cmd == "paid" and len(a) >= 3:
-        update(cid, f"입금 확인 {a[2]}원", amount=a[2], paid_at=_day(a, 3), status="입금완료")
+        got = int(a[2].replace(",", "").replace("원", ""))
+        c = load()["cases"][cid]
+        supply = c.get("amount") or round(got / (1 + VAT_RATE))  # 공급가를 안 정했으면 입금액에서 거꾸로
+        update(cid, f"입금 확인 {got:,}원", amount=supply, paid=got, paid_at=_day(a, 3), status="입금완료")
+        if got != supply + vat(supply):
+            print(f"⚠️ 받을 금액은 {supply + vat(supply):,}원(공급가 {supply:,} + 부가세 {vat(supply):,})인데 {got:,}원이 들어왔어요.")
         print(describe(cid) + "\n→ 필요한 자료를 다 받으면 'start' 로 착수 처리하세요 (그날부터 6개월 보장).")
     elif cmd == "start":
         c = load()["cases"][cid]
@@ -245,7 +262,9 @@ if __name__ == "__main__":
         else:
             if not c.get("started") or deadline(c) > today():
                 sys.exit("아직 6개월 보장 기간 전이에요 (착수 후 6개월이 지나야 환불 대상이에요).")
-            update(cid, "6개월 미해결 → 30% 환불 대상", status="환불대상", refund_amount=round(c.get("amount", 0) * REFUND_RATE))
+            paid = c.get("paid") or total(c)
+            update(cid, "6개월 미해결 → 30% 환불 대상 (수정세금계산서·현금영수증 취소 필요)", status="환불대상",
+                   refund_amount=round(paid * REFUND_RATE))
         print(describe(cid))
     elif cmd == "due":
         rows = due()

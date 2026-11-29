@@ -34,14 +34,15 @@ def clauses(c, co, amount, refund):
                              "③ 문서의 최종 제출과 플랫폼 계정 조작은 갑이 직접 한다."]),
         ("제3조 (대상 계정)", [f"플랫폼: {c.get('platform') or BLANK}    계정(판매자 ID 등): {c.get('account') or BLANK}",
                            f"정지·제재 내용: {c.get('issue') or BLANK}"]),
-        ("제4조 (용역 대금과 지급)", [f"① 용역 대금은 금 {amount}원(부가가치세 포함)으로 한다.",
+        ("제4조 (용역 대금과 지급)", [f"① 용역 대금은 금 {amount}으로 한다.",
                                 f"② 갑은 계약 체결 후 을이 지정한 계좌({co.get('bank') or BLANK})로 현금(계좌이체) 지급한다.",
-                                "③ 을은 대금 수령 후 세금계산서(갑이 사업자인 경우) 또는 현금영수증을 발행한다."]),
+                                "③ 을은 대금 수령 후 세금계산서(갑이 사업자인 경우) 또는 현금영수증(개인인 경우)을 발행한다."]),
         ("제5조 (착수일과 갑의 협조)", ["① 착수일은 대금 입금과 을이 요청한 필요 자료의 제출이 모두 끝난 날로 한다.",
                                   "② 갑은 사실과 다름없는 자료를 제공하고, 을의 자료 요청·문의에 성실히 답한다.",
                                   "③ 갑은 이 용역 진행 중 을과 협의 없이 같은 건을 다른 업체에 맡기거나 임의로 소명하지 않는다."]),
         ("제6조 (6개월 미해결 시 일부 환불)", [
-            f"① 착수일로부터 6개월이 지나도록 대상 계정이 정상화되지 않은 경우, 을은 갑이 지급한 대금의 30%(금 {refund}원)를 환불한다.",
+            f"① 착수일로부터 6개월이 지나도록 대상 계정이 정상화되지 않은 경우, 을은 갑이 지급한 대금(부가가치세 포함)의 30%(금 {refund}원)를 "
+            "환불하고, 이에 맞춰 수정세금계산서 또는 현금영수증 취소를 처리한다.",
             "② 다음의 경우에는 제1항의 환불을 하지 않는다.",
             "   1. 갑이 을의 자료 요청에 14일 이상 응하지 않거나 연락이 되지 않은 경우",
             "   2. 갑이 사실과 다른 자료를 제공한 경우",
@@ -71,8 +72,9 @@ def make(key):
         sys.exit("그 고객을 찾지 못했어요. 목록: python3 cases.py list")
     c = cases.load()["cases"][cid]
     co = company()
-    amount = f"{c['amount']:,}" if c.get("amount") else BLANK
-    refund = f"{round(c['amount'] * cases.REFUND_RATE):,}" if c.get("amount") else BLANK
+    amount = (f"{cases.total(c):,}원(공급가액 {c['amount']:,}원, 부가가치세 {cases.vat(c['amount']):,}원)"
+              if c.get("amount") else f"{BLANK}원(공급가액 {BLANK}원, 부가가치세 10% 별도)")
+    refund = f"{round(cases.total(c) * cases.REFUND_RATE):,}" if c.get("amount") else BLANK
 
     doc = Document()
     st = doc.styles["Normal"]

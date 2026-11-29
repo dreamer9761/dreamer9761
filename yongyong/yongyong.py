@@ -598,7 +598,8 @@ INTAKE_PROMPT = """아래는 제휴(오른쪽 날개 등) 상담 접수용 메�
 DRAFT_PROMPT = """제휴 추천으로 들어온 신규 상담 고객에게 보낼 첫 안내 메일 초안을 써 줘 (대표님이 확인하고 직접 보낼 거야).
 고객 정보: {info}
 반드시 넣을 것: 접수 확인 인사, 필요 자료 안내(정지 안내 화면 캡처, 판매자 ID, 사업자등록증, 그동안 받은 플랫폼 메일),
-진행 방식(전용 계약서 작성·날인 → 계좌이체 현금 결제 → 자료가 모두 오면 착수), 결제 시 세금계산서 또는 현금영수증 발행,
+진행 방식(전용 계약서 작성·날인 → 계좌이체 현금 결제 → 자료가 모두 오면 착수), 금액은 부가세 10% 별도이고
+사업자는 세금계산서·개인은 현금영수증을 발행한다는 점,
 보장 조건(착수일부터 6개월 안에 계정이 정상화되지 않으면 결제액의 30% 환불, 단 자료 미제출·연락두절·임의 진행 등 고객 사유는 제외),
 계정 복구 여부는 플랫폼이 최종 판단한다는 점. 복구를 장담하지 말 것. 금액은 정해지지 않았으면 '상담 후 안내'.
 자주 쓰는 문구가 있으면 말투를 참고해: {templates}
@@ -660,8 +661,11 @@ def handle_intake_mail(row):
                    if c["status"] in ("접수", "안내발송", "계약대기", "입금대기") and payer and payer[:3] in (c["name"] + c.get("company", ""))]
         if len(waiting) == 1:
             k, c = waiting[0]
-            cases.update(k, f"입금 확인 {amount:,}원 ({payer})", amount=amount or c.get("amount", 0),
+            supply = c.get("amount") or round(amount / (1 + cases.VAT_RATE))
+            cases.update(k, f"입금 확인 {amount:,}원 ({payer})", amount=supply, paid=amount,
                          paid_at=time.strftime("%Y-%m-%d"), status="입금완료")
+            if amount != cases.total(c | {"amount": supply}):
+                _intake_notify(f"⚠️ [{k}] 받을 금액은 {cases.total(c | {'amount': supply}):,}원(부가세 포함)인데 {amount:,}원이 들어왔어요.")
             _intake_notify(f"💰 입금 확인 [{k}] {c['name']} {amount:,}원\n세금계산서·현금영수증을 발행해 주세요. "
                            "필요 자료를 다 받으면 '비서야 " + c["name"] + " 착수' 라고 알려 주세요 (그날부터 6개월 보장).")
         else:

@@ -4,10 +4,11 @@
 아이디가 ...@gmail.com 이면 Gmail(받은편지함·보낸편지함만), 아니면 네이버.
   python3 mailsync.py test 아이디      로그인되는지 확인
   python3 mailsync.py sync 아이디      새 메일 가져오기 (처음엔 전체, 다음부터는 새 메일만)
-  python3 mailsync.py setup 주소@gmail.com   Gmail 앱 비밀번호 넣기 (처음 한 번)"""
+  python3 mailsync.py setup 주소@gmail.com   상담 접수 메일 연결 (Gmail 또는 구글 워크스페이스 회사 주소, 처음 한 번)"""
 import base64
 import email
 import imaplib
+import json
 import os
 import re
 import subprocess
@@ -24,7 +25,13 @@ NAVER = {"host": HOST, "service": SERVICE, "prefix": "naver", "label": "네이�
 
 
 def profile(user):
-    return GMAIL if user.lower().endswith("@gmail.com") else NAVER
+    """@gmail.com 이거나, 상담 접수용으로 설정한 주소(구글 워크스페이스의 회사 도메인 주소 포함)면 Gmail 방식."""
+    intake = Path(__file__).resolve().parent / "data" / "intake_mail.json"
+    try:
+        is_intake = json.loads(intake.read_text()).get("id", "").lower() == user.lower()
+    except (OSError, ValueError):
+        is_intake = False
+    return GMAIL if user.lower().endswith("@gmail.com") or is_intake else NAVER
 SKIP = re.compile(r"휴지통|스팸|Deleted|Trash|Junk|Spam|임시보관|Drafts", re.I)
 BATCH = 40
 MAX_BYTES = 3_000_000  # 한 통에서 앞부분 3MB 만 (큰 첨부는 잘라도 본문은 앞에 있음)
@@ -161,7 +168,18 @@ if __name__ == "__main__":
         c.logout()
     elif len(a) == 2 and a[0] == "sync":
         sync(a[1])
-    elif len(a) == 2 and a[0] == "setup" and a[1].lower().endswith("@gmail.com"):
-        setup_gmail(a[1].lower())
+    elif len(a) == 2 and a[0] == "setup" and "@" in a[1]:  # Gmail 또는 구글 워크스페이스 회사 주소
+        intake = Path(__file__).resolve().parent / "data" / "intake_mail.json"
+        intake.parent.mkdir(exist_ok=True)
+        old_id = intake.read_text() if intake.exists() else None
+        intake.write_text('{"id": "%s"}\n' % a[1].lower())  # 연결 확인 동안 Gmail 방식으로 접속하도록
+        try:
+            setup_gmail(a[1].lower())
+        except SystemExit:
+            if old_id is None:
+                intake.unlink(missing_ok=True)
+            else:
+                intake.write_text(old_id)
+            raise
     else:
         print(__doc__)
