@@ -17,7 +17,9 @@ import cases
 
 HERE = Path(__file__).resolve().parent
 COMPANY = HERE / "data" / "company.json"
-LOGO = HERE / "data" / "logo.png"  # 회사 로고 (python3 contract.py logo 파일경로 로 넣기, 없으면 글자 로고)
+CUSTOM_LOGO = HERE / "data" / "logo.png"  # 다른 로고로 바꿀 때 (python3 contract.py logo 파일경로)
+LOGO = CUSTOM_LOGO if CUSTOM_LOGO.exists() else HERE / "assets" / "logo.png"  # 기본: 스마트로보코리아 로고
+DOC_FONT = "돋움"  # 계약서 글꼴 (워드). PDF 는 맥에 돋움이 있으면 돋움, 없으면 비슷한 고딕(나눔고딕·애플고딕)
 WATERMARK = "SMART ROBO KOREA"
 DEFAULT_COMPANY = {"name": "스마트로보코리아", "ceo": "", "biz_no": "", "address": "", "phone": "", "email": "", "bank": ""}
 BLANK = "＿＿＿＿＿＿＿＿"
@@ -140,7 +142,7 @@ MATERIALS = ["플랫폼의 정지·제재 안내 화면 캡처 또는 안내 메
 def content(c, co, cid):
     """계약서 내용을 블록 목록으로: ("title"|"center"|"note"|"h"|"p", 글) / ("table", 행들) / ("break",)."""
     t = terms(c, co)
-    b = [("title", "온라인 판매 계정 정상화 컨설팅 용역 계약서"),
+    b = [("logo",), ("title", "온라인 판매 계정 정상화 컨설팅 용역 계약서"),
          ("center", f"계약번호: {cid or BLANK}" + (f"    추천(제휴) 코드: {c['code']}" if c.get("code") else "")),
          ("note", "※ 기본 사항은 을이 미리 채웠습니다. 계약서와 별지1~3을 읽어 보시고, 별지1의 각 항목에 체크(✓)한 뒤 "
                   "서명란과 각 별지에 서명해 주세요. 사업자등록증 사본을 함께 첨부해 주세요. 궁금한 점은 서명 전에 을에게 물어보세요.")]
@@ -195,18 +197,28 @@ def render_docx(blocks, out, cid):
 
     doc = Document()
     st = doc.styles["Normal"]
-    st.font.name, st.font.size = "Apple SD Gothic Neo", Pt(10)
-    st.element.rPr.rFonts.set(qn("w:eastAsia"), "Apple SD Gothic Neo")
+    for name in ("Normal", "Heading 1", "Heading 3", "Title"):
+        try:
+            sty = doc.styles[name]
+        except KeyError:
+            continue
+        sty.font.name = DOC_FONT
+        rpr = sty.element.get_or_add_rPr()
+        rpr.get_or_add_rFonts().set(qn("w:eastAsia"), DOC_FONT)
+        rpr.get_or_add_rFonts().set(qn("w:ascii"), DOC_FONT)
+        rpr.get_or_add_rFonts().set(qn("w:hAnsi"), DOC_FONT)
+    st.font.size = Pt(10)
     center = WD_ALIGN_PARAGRAPH.CENTER
     # 머리글: 로고(또는 글자 로고) + CONFIDENTIAL, 그리고 모든 쪽 가운데 비스듬한 워터마크
     hp = doc.sections[0].header.paragraphs[0]
     if LOGO.exists():
-        hp.add_run().add_picture(str(LOGO), height=Cm(0.9))
+        hp.add_run().add_picture(str(LOGO), height=Cm(1.1))
     else:
         r = hp.add_run("SMART ROBO KOREA  스마트로보코리아")
-        r.bold, r.font.size, r.font.color.rgb = True, Pt(10), RGBColor(0x2F, 0x9E, 0x6C)
+        r.bold, r.font.size, r.font.color.rgb = True, Pt(10), RGBColor(0x1F, 0x4F, 0xA8)
     r = hp.add_run("\t\tCONFIDENTIAL")
-    r.bold, r.font.size, r.font.color.rgb = True, Pt(10), RGBColor(0xC0, 0x1F, 0x2F)
+    r.bold, r.italic, r.font.size, r.font.color.rgb = True, True, Pt(13), RGBColor(0xC0, 0x1F, 0x2F)
+    r.font.name = "Arial Black"
     wm = parse_xml(
         '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
         'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><w:pict>'
@@ -223,7 +235,12 @@ def render_docx(blocks, out, cid):
     fp.runs[0].font.size = Pt(8)
 
     for kind, *rest in blocks:
-        if kind == "break":
+        if kind == "logo":
+            if LOGO.exists():
+                lp = doc.add_paragraph()
+                lp.alignment = center
+                lp.add_run().add_picture(str(LOGO), height=Cm(2.6))
+        elif kind == "break":
             doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
         elif kind == "title":
             doc.add_heading(rest[0], level=1).alignment = center
@@ -255,9 +272,9 @@ def render_pdf(blocks, out, cid):
     from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
     import convert
 
-    font = convert._pdf_font()
+    font = _dotum_font() or convert._pdf_font()
     W, H = A4
-    green, red = colors.HexColor("#2F9E6C"), colors.HexColor("#C01F2F")
+    green, red = colors.HexColor("#1F4FA8"), colors.HexColor("#C01F2F")  # 제목은 로고 파란색
     base = ParagraphStyle("p", fontName=font, fontSize=9.5, leading=14, wordWrap="CJK", spaceAfter=3)
     styles = {"p": base, "note": ParagraphStyle("n", parent=base, textColor=colors.HexColor("#555555"), fontSize=9),
               "center": ParagraphStyle("c", parent=base, alignment=1, spaceBefore=6),
@@ -274,16 +291,16 @@ def render_pdf(blocks, out, cid):
         canvas.restoreState()
         canvas.saveState()  # 머리글
         if LOGO.exists():
-            canvas.drawImage(str(LOGO), 18 * mm, H - 17 * mm, height=9 * mm, width=30 * mm, preserveAspectRatio=True, mask="auto", anchor="w")
+            canvas.drawImage(str(LOGO), 18 * mm, H - 19 * mm, height=12 * mm, width=24 * mm, preserveAspectRatio=True, mask="auto", anchor="sw")
         else:
             canvas.setFillColor(green)
             canvas.setFont(font, 10)
             canvas.drawString(18 * mm, H - 14 * mm, "SMART ROBO KOREA  스마트로보코리아")
         canvas.setFillColor(red)
-        canvas.setFont(font, 10)
-        canvas.drawRightString(W - 18 * mm, H - 14 * mm, "CONFIDENTIAL")
+        canvas.setFont("Helvetica-BoldOblique", 14)  # 두껍고 기울인 CONFIDENTIAL
+        canvas.drawRightString(W - 18 * mm, H - 15 * mm, "CONFIDENTIAL")
         canvas.setStrokeColor(colors.HexColor("#BBBBBB"))
-        canvas.line(18 * mm, H - 17 * mm, W - 18 * mm, H - 17 * mm)
+        canvas.line(18 * mm, H - 20 * mm, W - 18 * mm, H - 20 * mm)
         canvas.setFillColor(colors.HexColor("#777777"))  # 바닥글
         canvas.setFont(font, 8)
         canvas.drawCentredString(W / 2, 10 * mm, f"스마트로보코리아 · 계약번호 {cid or '-'} · {doc_.page}쪽 · 무단 복제·배포 금지")
@@ -291,7 +308,12 @@ def render_pdf(blocks, out, cid):
 
     story = []
     for kind, *rest in blocks:
-        if kind == "break":
+        if kind == "logo":
+            if LOGO.exists():
+                from reportlab.platypus import Image as RLImage
+                iw, ih = _img_size(LOGO)
+                story += [RLImage(str(LOGO), width=26 * mm * iw / ih, height=26 * mm), Spacer(1, 3 * mm)]
+        elif kind == "break":
             story.append(PageBreak())
         elif kind == "table":
             rows = [[Paragraph(escape(v).replace("\n", "<br/>"), base) for v in r] for r in rest[0]]
@@ -301,13 +323,37 @@ def render_pdf(blocks, out, cid):
                 widths = [14 * mm, W - 36 * mm - 14 * mm - 30 * mm, 30 * mm]
             tb = Table(rows, colWidths=widths)
             tb.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#999999")),
-                                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8F5EE")),
+                                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8EEF9")),
                                     ("VALIGN", (0, 0), (-1, -1), "TOP")]))
             story += [Spacer(1, 3 * mm), tb, Spacer(1, 3 * mm)]
         else:
             story.append(Paragraph(escape(rest[0]), styles.get(kind, base)))
-    SimpleDocTemplate(str(out), pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=24 * mm, bottomMargin=18 * mm,
+    SimpleDocTemplate(str(out), pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=26 * mm, bottomMargin=18 * mm,
                       title="계정 정상화 컨설팅 용역 계약서", author="스마트로보코리아").build(story, onFirstPage=page, onLaterPages=page)
+
+
+def _img_size(path):
+    from PIL import Image
+    with Image.open(path) as im:
+        return im.size
+
+
+def _dotum_font():
+    """돋움 글꼴을 PDF 에 넣기. 맥에는 기본으로 없어서, 설치돼 있으면 쓰고 없으면 비슷한 나눔고딕을 쓴다."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    home = Path.home()
+    candidates = [(d / n, i) for d in (home / "Library/Fonts", Path("/Library/Fonts"), Path("/System/Library/Fonts/Supplemental"))
+                  for n, i in (("Dotum.ttf", 0), ("dotum.ttf", 0), ("Dotum.ttc", 0), ("gulim.ttc", 2), ("NanumGothic.ttf", 0),
+                               ("NanumGothic.ttc", 0))]
+    for path, idx in candidates:
+        if path.exists():
+            try:
+                pdfmetrics.registerFont(TTFont("Dotum", str(path), subfontIndex=idx))  # gulim.ttc 의 3번째(2)가 돋움
+                return "Dotum"
+            except Exception:
+                continue
+    return None
 
 
 def make(key=None):
@@ -343,12 +389,12 @@ if __name__ == "__main__":
         src = Path(a[1]).expanduser()
         if src.suffix.lower() not in (".png", ".jpg", ".jpeg"):
             sys.exit("로고는 PNG 또는 JPG 파일로 넣어 주세요.")
-        LOGO.parent.mkdir(exist_ok=True)
+        CUSTOM_LOGO.parent.mkdir(exist_ok=True)
         if src.suffix.lower() == ".png":
-            shutil.copy(src, LOGO)
+            shutil.copy(src, CUSTOM_LOGO)
         else:
             from PIL import Image
-            Image.open(src).save(LOGO)
+            Image.open(src).save(CUSTOM_LOGO)
         print("로고를 넣었어요. 이제 계약서 머리글에 로고가 들어가요.")
     elif a[:1] == ["blank"]:
         print(f"빈 계약서 양식을 만들었어요: {make()}")
