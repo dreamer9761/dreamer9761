@@ -23,6 +23,7 @@ import genie
 import kmong
 import leave
 import telegram_bot
+import cases
 import youtube
 import news
 import mlx_whisper
@@ -576,6 +577,139 @@ def telegram_message(msg, user):
     threading.Thread(target=run, daemon=True).start()
 
 
+# ── 제휴 상담 접수: 전용 Gmail 로 온 메일을 10분마다 읽어 고객 카드(cases.py)를 만들고, 첫 안내 초안을 써서 대표님께 알린다 ──
+INTAKE_MAIL = DATA / "intake_mail.json"     # {"id": 상담 접수용 Gmail 주소} (python3 mailsync.py setup 주소@gmail.com 로 설정)
+INTAKE_STATE = DATA / "intake_state.json"   # 마지막으로 처리한 메일 번호
+INTAKE_PAUSED = DATA / "intake_paused"
+INTAKE_SEC = 600
+INTAKE_PROMPT = """아래는 제휴(오른쪽 날개 등) 상담 접수용 메일함에 새로 온 메일이야. 분석해서 JSON 한 줄로만 대답해 (다른 말 금지).
+{{"kind": "신규상담|고객회신|입금알림|기타", "case": "이미 있는 고객이면 그 번호(아래 목록), 아니면 빈칸",
+ "name": "고객 이름", "company": "상호", "email": "고객 이메일", "phone": "전화", "platform": "쿠팡·스마트스토어 등",
+ "account": "판매자 ID 등", "issue": "정지·제재 내용 한 줄", "code": "프로모션 코드(대문자, 없으면 빈칸)",
+ "amount": 입금알림이면 금액 숫자 아니면 0, "payer": "입금알림이면 입금자명", "summary": "대표님께 보고할 한두 문장"}}
+- 은행·간편결제의 입금 알림 메일이면 입금알림, 진행 중 고객이 보낸 답장이면 고객회신, 광고·뉴스레터 등은 기타.
+- 메일에 없는 내용은 지어내지 말고 빈칸.
+
+=== 지금 고객 목록 ===
+{cases}
+
+=== 새 메일 ===
+{mail}"""
+DRAFT_PROMPT = """제휴 추천으로 들어온 신규 상담 고객에게 보낼 첫 안내 메일 초안을 써 줘 (대표님이 확인하고 직접 보낼 거야).
+고객 정보: {info}
+반드시 넣을 것: 접수 확인 인사, 필요 자료 안내(정지 안내 화면 캡처, 판매자 ID, 사업자등록증, 그동안 받은 플랫폼 메일),
+진행 방식(전용 계약서 작성·날인 → 계좌이체 현금 결제 → 자료가 모두 오면 착수), 결제 시 세금계산서 또는 현금영수증 발행,
+보장 조건(착수일부터 6개월 안에 계정이 정상화되지 않으면 결제액의 30% 환불, 단 자료 미제출·연락두절·임의 진행 등 고객 사유는 제외),
+계정 복구 여부는 플랫폼이 최종 판단한다는 점. 복구를 장담하지 말 것. 금액은 정해지지 않았으면 '상담 후 안내'.
+자주 쓰는 문구가 있으면 말투를 참고해: {templates}
+메일 제목 한 줄, 빈 줄, 본문 순서로만 써."""
+
+
+def _intake_new_mails(first_run_days=3):
+    """상담 접수 Gmail 받은편지함에 새로 들어온 메일 (처음 켤 때는 최근 3일 것만)."""
+    import sqlite3
+    con = sqlite3.connect(DATA / "mail.db")
+    state = _json_file(INTAKE_STATE, {})
+    last = state.get("rowid")
+    if last is None:
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - first_run_days * 86400))
+        rows = con.execute("SELECT rowid, date, sender, recipients, subject, body FROM mail WHERE path LIKE 'gmail:INBOX/%' "
+                           "AND date >= ? ORDER BY rowid", (since,)).fetchall()
+    else:
+        rows = con.execute("SELECT rowid, date, sender, recipients, subject, body FROM mail WHERE path LIKE 'gmail:INBOX/%' "
+                           "AND rowid > ? ORDER BY rowid", (last,)).fetchall()
+    top = con.execute("SELECT max(rowid) FROM mail").fetchone()[0] or 0
+    return rows, top
+
+
+def _intake_notify(text):
+    log(text.split("\n")[0])
+    FACE.chat("yongyong", text)
+    telegram_bot.notify(text)
+
+
+def handle_intake_mail(row):
+    rowid, date, sender, rcpt, subject, body = row
+    listing = "\n".join(f"{cid} {c['name']} {c.get('company', '')} {c.get('email', '')} ({c['status']})"
+                        for cid, c in cases.load()["cases"].items()) or "(없음)"
+    mail = f"날짜: {date}\n보낸 사람: {sender}\n받는 사람: {rcpt}\n제목: {subject}\n\n{(body or '')[:6000]}"
+    answer = Brain(workdir=DATA, remember=False).ask(INTAKE_PROMPT.format(cases=listing, mail=mail), tools=False)
+    try:
+        info = json.loads(answer[answer.index("{"): answer.rindex("}") + 1])
+    except ValueError:
+        log(f"(상담 메일 분석 실패) {answer[:80]}")
+        return
+    kind, cid = info.get("kind", "기타"), info.get("case") or ""
+    if cid not in cases.load()["cases"]:
+        cid = ""
+    if kind == "신규상담" and not cid:
+        fields = {k: str(info.get(k) or "") for k in ("company", "phone", "platform", "account", "issue")}
+        cid = cases.new(info.get("name") or sender.split("<")[0].strip() or "이름 미상",
+                        info.get("email") or (re.findall(r"[\w.+-]+@[\w.-]+", sender) or [""])[0],
+                        str(info.get("code") or ""), **fields)
+        templates = TEMPLATES.read_text(encoding="utf-8")[:3000] if TEMPLATES.exists() else "(없음)"
+        draft = Brain(workdir=DATA, remember=False).ask(DRAFT_PROMPT.format(info=json.dumps(info, ensure_ascii=False),
+                                                                            templates=templates), tools=False).strip()
+        cases.update(cid, "첫 안내 초안 작성", draft=draft)
+        _intake_notify(f"📮 새 제휴 상담 접수 [{cid}]\n{info.get('summary', '')}\n제휴 코드: {info.get('code') or '없음'}\n\n"
+                       f"✍️ 첫 안내 메일 초안 (확인 후 Gmail 에서 보내 주세요)\n\n{draft}")
+    elif kind == "입금알림":
+        amount = int(re.sub(r"[^\d]", "", str(info.get("amount") or 0)) or 0)
+        payer = str(info.get("payer") or "")
+        waiting = [(k, c) for k, c in cases.load()["cases"].items()
+                   if c["status"] in ("접수", "안내발송", "계약대기", "입금대기") and payer and payer[:3] in (c["name"] + c.get("company", ""))]
+        if len(waiting) == 1:
+            k, c = waiting[0]
+            cases.update(k, f"입금 확인 {amount:,}원 ({payer})", amount=amount or c.get("amount", 0),
+                         paid_at=time.strftime("%Y-%m-%d"), status="입금완료")
+            _intake_notify(f"💰 입금 확인 [{k}] {c['name']} {amount:,}원\n세금계산서·현금영수증을 발행해 주세요. "
+                           "필요 자료를 다 받으면 '비서야 " + c["name"] + " 착수' 라고 알려 주세요 (그날부터 6개월 보장).")
+        else:
+            _intake_notify(f"💰 입금 알림이 왔는데 어느 고객인지 모르겠어요: {payer} {amount:,}원\n'비서야 ○○ 입금 확인' 이라고 알려 주세요.")
+    elif kind == "고객회신" and cid:
+        cases.update(cid, "고객 회신: " + str(info.get("summary", ""))[:100])
+        c = cases.load()["cases"][cid]
+        _intake_notify(f"✉️ [{cid}] {c['name']}님 회신\n{info.get('summary', '')}")
+    else:
+        log(f"(상담 메일함: {kind}) {subject[:40]}")
+
+
+def intake_watch():
+    """상담 접수 Gmail 을 10분마다 확인해서 새 메일을 처리한다. 로그인이 거절되면 멈춘다 (계정 보호조치 방지)."""
+    while True:
+        time.sleep(INTAKE_SEC)
+        user = _json_file(INTAKE_MAIL, {}).get("id", "")
+        if not user or INTAKE_PAUSED.exists():
+            continue
+        try:
+            p = subprocess.run([sys.executable, str(HERE / "mailsync.py"), "sync", user], capture_output=True, text=True, timeout=1800)
+            if p.returncode == 2:
+                INTAKE_PAUSED.write_text(time.strftime("%Y-%m-%d %H:%M"))
+                _intake_notify("⚠️ 상담 접수 Gmail 에 로그인이 안 돼서 확인을 멈췄어요. 새 앱 비밀번호로 "
+                               f"'python3 mailsync.py setup {user}' 를 실행하고 data/intake_paused 를 지워 주세요.")
+                continue
+            rows, top = _intake_new_mails()
+            for row in rows:
+                try:
+                    handle_intake_mail(row)
+                except Exception as e:
+                    log(f"(상담 메일 처리 오류) {e}")
+                INTAKE_STATE.write_text(json.dumps({"rowid": row[0]}))
+            if not rows:
+                INTAKE_STATE.write_text(json.dumps({"rowid": max(top, _json_file(INTAKE_STATE, {}).get("rowid") or 0)}))
+        except Exception as e:
+            log(f"(상담 메일 확인 실패) {e}")
+
+
+def guarantee_check():
+    """매일 아침: 6개월 보장이 30일 안 남았거나 지난 미해결 고객을 알린다."""
+    rows = cases.due()
+    if rows:
+        _intake_notify("⏳ 6개월 보장 확인\n" + "\n".join(
+            f"[{cid}] {c['name']} — " + (f"{left}일 남음" if left >= 0 else f"{-left}일 지남 → 30% 환불 검토")
+            for left, cid, c in rows))
+
+
 def naver_mail_watch():
     """30분마다 네이버 메일의 새 메일을 조용히 색인에 넣는다 (연결해 둔 경우만)."""
     while True:
@@ -648,7 +782,7 @@ def system_prompt():
     ev = evidence_dir()
     persona = (PERSONA.replace("{EVIDENCE}", ev or "(아직 없음 — 대표님께 '증빙 폴더 설정해 줘' 라고 해 달라고 안내)")
                .replace("{WEATHER}", str(HERE / "weather.py")).replace("{NEWS}", str(HERE / "news.py"))
-               .replace("{KMONG}", str(HERE / "kmong.py")).replace("{KMONG_REPORT}", str(REPORTS["크몽"][1])).replace("{SALES}", str(DATA / "sales.md")).replace("{GENIE}", str(HERE / "genie.py")).replace("{HUB}", str(HERE / "hub.py")).replace("{DOCREAD}", str(HERE / "docread.py")).replace("{EVIDENCE_INDEX}", str(EVIDENCE_INDEX_MD)).replace("{MAILINDEX}", str(HERE / "mailindex.py")).replace("{PY}", sys.executable).replace("{LEAVE}", str(HERE / "leave.py"))
+               .replace("{KMONG}", str(HERE / "kmong.py")).replace("{KMONG_REPORT}", str(REPORTS["크몽"][1])).replace("{SALES}", str(DATA / "sales.md")).replace("{GENIE}", str(HERE / "genie.py")).replace("{HUB}", str(HERE / "hub.py")).replace("{DOCREAD}", str(HERE / "docread.py")).replace("{EVIDENCE_INDEX}", str(EVIDENCE_INDEX_MD)).replace("{MAILINDEX}", str(HERE / "mailindex.py")).replace("{PY}", sys.executable).replace("{LEAVE}", str(HERE / "leave.py")).replace("{CASES}", str(HERE / "cases.py")).replace("{CONTRACT}", str(HERE / "contract.py"))
                .replace("{DRAFT}", str(DRAFT)).replace("{BLOG_DIR}", str(BLOG_DIR)).replace("{TEMPLATES}", str(DATA / "kmong_templates.md"))
                .replace("{TODAY}", time.strftime("%Y-%m-%d (%a)")))
     return f"{persona}\n\n기억 (파일: {MEMO})\n{memo}\n"
@@ -919,7 +1053,8 @@ def schedule_loop():
         blog_day, _, blog_at = (MODE.get("blog") or "").partition(" ")
         jobs = [("briefing", BRIEFING_TIME, briefing),
                 ("blog", blog_at if WEEKDAYS[time.localtime().tm_wday] == blog_day else "", blog_week),
-                ("mailindex", "03:10" if MODE.get("mail_dirs") else "", lambda: build_mail_index(announce=False))]
+                ("mailindex", "03:10" if MODE.get("mail_dirs") else "", lambda: build_mail_index(announce=False)),
+                ("guarantee", "09:05", guarantee_check)]
         for name, at, job in jobs:
             if at and now == at and (name, today) not in done:
                 done.add((name, today))
@@ -1789,6 +1924,7 @@ def main():
         log(f"크몽 새 문의 확인: {KMONG_POLL_SEC // 60}분마다")
     threading.Thread(target=schedule_loop, daemon=True).start()
     threading.Thread(target=naver_mail_watch, daemon=True).start()
+    threading.Thread(target=intake_watch, daemon=True).start()
     if telegram_bot.token():
         threading.Thread(target=telegram_bot.poll, args=(telegram_message, log), daemon=True).start()
         log("텔레그램: 대답 켜짐 (등록한 사람만)")

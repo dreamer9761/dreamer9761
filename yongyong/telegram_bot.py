@@ -7,6 +7,7 @@
   python3 telegram_bot.py users     등록된 사람 보기
   python3 telegram_bot.py call 비서야 비서   단체방에서 부르는 말 바꾸기 (기존 봇과 겹칠 때)
   python3 telegram_bot.py check     안 될 때 점검
+  python3 telegram_bot.py notify 번호   새 상담·입금 알림 받을 사람 (번호는 users 로 확인)
   python3 telegram_bot.py remove 번호   등록 취소"""
 import getpass
 import json
@@ -124,6 +125,18 @@ def download(file_id):
     info = api("getFile", file_id=file_id)
     with urllib.request.urlopen(f"https://api.telegram.org/file/bot{token()}/{info['file_path']}", timeout=120) as r:
         return Path(info["file_path"]).name, r.read()
+
+
+def notify(text):
+    """대표님께 먼저 알리기 (새 상담 접수·입금 확인 등). 받을 사람: ./telegram.sh notify 번호 로 정한 사람,
+    정하지 않았으면 개인 대화로 가장 먼저 등록한 사람. 고객 정보가 들어가니 단체방에는 보내지 않는다."""
+    c = conf()
+    targets = c.get("notify") or list(c.get("allowed", {}))[:1]
+    if not token() or not targets:
+        return False
+    for uid in targets:
+        send(int(uid), text)
+    return True
 
 
 def new_code():
@@ -340,6 +353,13 @@ if __name__ == "__main__":
         else:
             print("지금 부르는 말: " + ", ".join(c.get("call_words") or DEFAULT_CALL)
                   + "\n바꾸기 예: ./telegram.sh call 비서야 비서")
+    elif a[:1] == ["notify"]:
+        c = conf()
+        if len(a) >= 2:
+            c["notify"] = [x for x in a[1:] if x in c["allowed"]]
+            save_conf(c)
+        print("알림 받는 사람: " + (", ".join(c["allowed"][u]["name"] for u in (c.get("notify") or list(c["allowed"])[:1]))
+                                  or "없음 (개인 대화로 먼저 등록해 주세요)"))
     elif a[:1] == ["users"]:
         for uid, u in conf()["allowed"].items():
             print(f"{uid}  {u['name']}  {('(직원: ' + u['staff'] + ')') if u.get('staff') else ''}")
