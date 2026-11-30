@@ -39,10 +39,17 @@ def token():
 
 
 def conf():
+    """등록 정보. 예전 파일에 없는 칸(개인 등록·단체방·직원 등)은 빈 값으로 채워서 돌려준다."""
     try:
-        return json.loads(CONF.read_text(encoding="utf-8"))
+        c = json.loads(CONF.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"allowed": {}, "code": ""}
+        c = {}
+    if not isinstance(c, dict):
+        c = {}
+    for key, empty in (("allowed", {}), ("groups", {}), ("staff", {}), ("code", "")):
+        if not isinstance(c.get(key), type(empty)):
+            c[key] = empty
+    return c
 
 
 _lock = threading.Lock()
