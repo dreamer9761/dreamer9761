@@ -24,6 +24,7 @@ import kmong
 import leave
 import telegram_bot
 import cases
+import archive
 import youtube
 import news
 import mlx_whisper
@@ -633,6 +634,48 @@ def _intake_new_mails(first_run_days=3):
     return rows, top
 
 
+def archive_refs(query, n=5):
+    """NAS 아카이브에서 비슷한 소명서·문헌 찾기 (색인이 없으면 빈 글)."""
+    try:
+        rows = archive.search(query, n) if archive.folders() else []
+    except Exception:
+        return ""
+    return "\n".join(f"· [{kind}] {title} (#{rid})" for rid, title, kind, folder, path, snip, _ in rows)
+
+
+ARCHIVE_RE = re.compile(r"아카이브.{0,10}(색인|인덱스|업데이트|갱신|다시\s*읽|정리)")
+_archiving = threading.Lock()
+
+
+def build_archive_index(announce=True):
+    """NAS 아카이브 폴더를 읽어 색인을 만든다 (새로 생기거나 바뀐 파일만). 말풍선에 진행도."""
+    if not archive.folders():
+        return speak("아카이브 폴더가 아직 등록되지 않았어요. 터미널에서 python3 archive.py add 폴더경로 로 등록해 주세요.") if announce else None
+    if not _archiving.acquire(blocking=False):
+        return speak("아카이브 색인을 이미 만들고 있어요.") if announce else None
+    try:
+        if announce:
+            speak("아카이브의 소명서와 문헌을 읽어서 색인을 만들게요. 파일이 많으면 시간이 걸려요.")
+        FACE.progress("archive", "아카이브 색인 준비 중")
+        p = subprocess.Popen([sys.executable, str(HERE / "archive.py"), "build"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        lines = []
+        for line in p.stdout:
+            if line.startswith("PROGRESS "):
+                pct, n = map(int, line.split()[1:3])
+                FACE.progress("archive", f"아카이브 색인 중 · {n:,}개 읽음", pct)
+            elif line.strip():
+                lines.append(line.strip())
+        p.wait()
+        summary = (lines or ["아카이브 색인을 만들지 못했어요."])[-1]
+        log(f"📚 {summary}")
+        if announce:
+            with BUSY, deaf():
+                speak(summary)
+    finally:
+        FACE.progress("archive")
+        _archiving.release()
+
+
 def _intake_notify(text):
     log(text.split("\n")[0])
     FACE.chat("yongyong", text)
@@ -662,8 +705,10 @@ def handle_intake_mail(row):
         draft = Brain(workdir=DATA, remember=False).ask(DRAFT_PROMPT.format(info=json.dumps(info, ensure_ascii=False),
                                                                             templates=templates), tools=False).strip()
         cases.update(cid, "첫 안내 초안 작성", draft=draft)
-        _intake_notify(f"📮 새 제휴 상담 접수 [{cid}]\n{info.get('summary', '')}\n제휴 코드: {info.get('code') or '없음'}\n\n"
-                       f"✍️ 첫 안내 메일 초안 (확인 후 Gmail 에서 보내 주세요)\n\n{draft}")
+        refs = archive_refs(f"{info.get('platform', '')} {info.get('issue', '')}")
+        _intake_notify(f"📮 새 제휴 상담 접수 [{cid}]\n{info.get('summary', '')}\n제휴 코드: {info.get('code') or '없음'}\n"
+                       + (f"\n📚 아카이브 참고 자료\n{refs}\n" if refs else "")
+                       + f"\n✍️ 첫 안내 메일 초안 (확인 후 Gmail 에서 보내 주세요)\n\n{draft}")
     elif kind == "입금알림":
         amount = int(re.sub(r"[^\d]", "", str(info.get("amount") or 0)) or 0)
         payer = str(info.get("payer") or "")
@@ -802,7 +847,7 @@ def system_prompt():
     ev = evidence_dir()
     persona = (PERSONA.replace("{EVIDENCE}", ev or "(아직 없음 — 대표님께 '증빙 폴더 설정해 줘' 라고 해 달라고 안내)")
                .replace("{WEATHER}", str(HERE / "weather.py")).replace("{NEWS}", str(HERE / "news.py"))
-               .replace("{KMONG}", str(HERE / "kmong.py")).replace("{KMONG_REPORT}", str(REPORTS["크몽"][1])).replace("{SALES}", str(DATA / "sales.md")).replace("{GENIE}", str(HERE / "genie.py")).replace("{HUB}", str(HERE / "hub.py")).replace("{DOCREAD}", str(HERE / "docread.py")).replace("{EVIDENCE_INDEX}", str(EVIDENCE_INDEX_MD)).replace("{MAILINDEX}", str(HERE / "mailindex.py")).replace("{PY}", sys.executable).replace("{LEAVE}", str(HERE / "leave.py")).replace("{CASES}", str(HERE / "cases.py")).replace("{CONTRACT}", str(HERE / "contract.py"))
+               .replace("{KMONG}", str(HERE / "kmong.py")).replace("{KMONG_REPORT}", str(REPORTS["크몽"][1])).replace("{SALES}", str(DATA / "sales.md")).replace("{GENIE}", str(HERE / "genie.py")).replace("{HUB}", str(HERE / "hub.py")).replace("{DOCREAD}", str(HERE / "docread.py")).replace("{EVIDENCE_INDEX}", str(EVIDENCE_INDEX_MD)).replace("{MAILINDEX}", str(HERE / "mailindex.py")).replace("{PY}", sys.executable).replace("{LEAVE}", str(HERE / "leave.py")).replace("{CASES}", str(HERE / "cases.py")).replace("{CONTRACT}", str(HERE / "contract.py")).replace("{ARCHIVE}", str(HERE / "archive.py"))
                .replace("{DRAFT}", str(DRAFT)).replace("{BLOG_DIR}", str(BLOG_DIR)).replace("{TEMPLATES}", str(DATA / "kmong_templates.md"))
                .replace("{TODAY}", time.strftime("%Y-%m-%d (%a)")))
     return f"{persona}\n\n기억 (파일: {MEMO})\n{memo}\n"
@@ -1074,7 +1119,8 @@ def schedule_loop():
         jobs = [("briefing", BRIEFING_TIME, briefing),
                 ("blog", blog_at if WEEKDAYS[time.localtime().tm_wday] == blog_day else "", blog_week),
                 ("mailindex", "03:10" if MODE.get("mail_dirs") else "", lambda: build_mail_index(announce=False)),
-                ("guarantee", "09:05", guarantee_check)]
+                ("guarantee", "09:05", guarantee_check),
+                ("archive", "03:30" if archive.folders() else "", lambda: build_archive_index(announce=False))]
         for name, at, job in jobs:
             if at and now == at and (name, today) not in done:
                 done.add((name, today))
@@ -1502,6 +1548,9 @@ def _handle_command(command, attachments=""):
         return speak("네이버 메일 연결 칸을 띄웠어요. 새로 만든 애플리케이션 비밀번호를 붙여 넣어 주세요.")
     if NAVER_RE.search(command):
         threading.Thread(target=sync_naver_mail, daemon=True).start()
+        return
+    if ARCHIVE_RE.search(command):
+        threading.Thread(target=build_archive_index, daemon=True).start()
         return
     if MAIL_INDEX_RE.search(command):
         threading.Thread(target=build_mail_index, daemon=True).start()
