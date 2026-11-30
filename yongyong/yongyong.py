@@ -644,6 +644,38 @@ def archive_refs(query, n=5):
 
 
 ARCHIVE_RE = re.compile(r"아카이브.{0,10}(색인|인덱스|업데이트|갱신|다시\s*읽|정리)")
+ARCHIVE_ADD_RE = re.compile(r"아카이브.{0,20}(폴더|나스|NAS).{0,20}(등록|추가|연결|지정|설정)|(나스|NAS).{0,20}아카이브.{0,10}(등록|추가|연결)", re.I)
+
+
+def add_archive_folder(command="", remote=False):
+    """'아카이브 폴더를 ○○로 등록해 줘' 면 NAS(/Volumes)·문서에서 그 이름의 폴더를 찾고, 아니면 폴더 고르기 창.
+    등록하면 바로 색인을 만든다."""
+    m = re.search(r"폴더(?:를|는|을|에|로)?\s*['\"「]?(.+?)['\"」]?\s*(?:으로|로|를|을)?\s*(?:추가|설정|지정|등록|연결)", command)
+    name = m.group(1).strip() if m else ""
+    path = ""
+    if name and name not in ("아카이브", "나스", "NAS", "아카이브 폴더"):
+        home = Path.home()
+        path = find_folder(name, only_roots=[*(str(v) for v in Path("/Volumes").glob("*") if v.name != "Macintosh HD"),
+                                             str(home / "Documents"), str(home / "Desktop")])
+        if not path:
+            return speak(f"'{name}' 폴더를 찾지 못했어요. NAS 가 Finder 에 연결돼 있는지 확인해 주세요 (Finder → 이동 → 서버에 연결).")
+    elif remote:
+        return speak("폴더 고르기 창은 맥미니에서만 떠요. '아카이브 폴더를 ○○로 등록해 줘' 처럼 폴더 이름을 말씀해 주세요.")
+    else:
+        mounted = [v.name for v in Path("/Volumes").glob("*") if v.name != "Macintosh HD"]
+        if not mounted:
+            subprocess.run(["open", "-a", "Finder"], check=False)
+            return speak("NAS 가 아직 연결돼 있지 않아요. Finder 에서 Command K 를 누르고 NAS 주소로 연결한 뒤 다시 말씀해 주세요.")
+        out = subprocess.run(["osascript", "-e", 'POSIX path of (choose folder with prompt "NAS 에서 소명서·문헌 아카이브 폴더를 골라 주세요" '
+                              'default location (POSIX file "/Volumes"))'], capture_output=True, text=True, timeout=300)
+        path = out.stdout.strip().rstrip("/")
+        if out.returncode != 0 or not path:
+            return speak("폴더 선택을 취소했어요.")
+    p = subprocess.run([sys.executable, str(HERE / "archive.py"), "add", path], capture_output=True, text=True)
+    if p.returncode != 0:
+        return speak((p.stderr or p.stdout).strip()[:200] or "등록하지 못했어요.")
+    speak(f"아카이브 폴더로 {Path(path).name} 를 등록했어요. 이어서 색인을 만들게요.")
+    threading.Thread(target=build_archive_index, daemon=True).start()
 _archiving = threading.Lock()
 
 
@@ -1549,6 +1581,8 @@ def _handle_command(command, attachments=""):
     if NAVER_RE.search(command):
         threading.Thread(target=sync_naver_mail, daemon=True).start()
         return
+    if ARCHIVE_ADD_RE.search(command):
+        return add_archive_folder(command, remote=getattr(_local, "quiet", False))
     if ARCHIVE_RE.search(command):
         threading.Thread(target=build_archive_index, daemon=True).start()
         return
