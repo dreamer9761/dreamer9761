@@ -647,6 +647,70 @@ ARCHIVE_RE = re.compile(r"아카이브.{0,10}(색인|인덱스|업데이트|갱�
 ARCHIVE_ADD_RE = re.compile(r"아카이브.{0,20}(폴더|나스|NAS).{0,20}(등록|추가|연결|지정|설정)|(나스|NAS).{0,20}아카이브.{0,10}(등록|추가|연결)", re.I)
 
 
+NAS_RE = re.compile(r"(나스|NAS|srknas).{0,25}(연결|접속|찾아|로그인|마운트)", re.I)
+
+
+def _mounted():
+    return [v for v in Path("/Volumes").glob("*") if v.name != "Macintosh HD" and v.is_dir()]
+
+
+def _bonjour(args, seconds=4):
+    """dns-sd 는 계속 실행되는 명령이라 몇 초만 듣고 끊는다."""
+    try:
+        p = subprocess.Popen(["dns-sd", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return ""
+    time.sleep(seconds)
+    p.terminate()
+    try:
+        return p.communicate(timeout=3)[0]
+    except subprocess.TimeoutExpired:
+        p.kill()
+        return ""
+
+
+def find_nas(name="srknas"):
+    """같은 네트워크의 파일 공유(SMB) 기기 중 이름이 맞는 NAS 의 주소(예: SRKNAS.local) 를 찾는다."""
+    out = _bonjour(["-B", "_smb._tcp", "local."])
+    names = [line.split("_smb._tcp.", 1)[1].strip() for line in out.splitlines() if " Add " in line and "_smb._tcp." in line]
+    key = re.sub(r"[^a-z0-9]", "", name.lower())
+    pick = next((n for n in names if key and key in re.sub(r"[^a-z0-9]", "", n.lower())), None)
+    if not pick:
+        return "", names
+    res = _bonjour(["-L", pick, "_smb._tcp", "local."], seconds=3)
+    m = re.search(r"can be reached at\s+(\S+?)\.?:(\d+)", res)
+    return (m.group(1).rstrip(".") if m else f"{pick}.local"), names
+
+
+def connect_nas(command=""):
+    """NAS 를 찾아 맥의 로그인 창(아이디·비밀번호, 키체인 기억)을 띄우고, 연결되면 다음에도 자동으로 붙도록 로그인 항목에 넣는다."""
+    m = re.search(r"([A-Za-z][A-Za-z0-9-]{2,})", command.replace("NAS", "").replace("nas ", ""))
+    name = (m.group(1) if m else "") or MODE.get("nas") or "srknas"
+    speak(f"{name} NAS 를 찾아볼게요.", then="thinking", chat=False)
+    ip = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", command)
+    host, seen = (ip.group(1), []) if ip else find_nas(name)
+    if not host:
+        others = ", ".join(seen[:5])
+        return speak(f"같은 네트워크에서 {name} 를 찾지 못했어요." + (f" 보이는 기기: {others}." if others else "")
+                     + " NAS 가 켜져 있고 맥미니와 같은 공유기에 연결돼 있는지 확인해 주세요. IP 주소를 알면 'NAS 192.168.0.10 연결해 줘' 처럼 말씀해 주세요.")
+    MODE["nas"] = host
+    mode_route({})
+    before = {v.name for v in _mounted()}
+    subprocess.run(["open", f"smb://{host}"], check=False)  # 맥의 연결 창: 아이디·비밀번호 → '키체인에 기억' 체크 → 공유 폴더 선택
+    speak(f"{host} 를 찾았어요. 화면에 뜬 창에서 NAS 아이디와 비밀번호를 넣고, '키체인에 이 암호 기억'을 체크한 뒤 공유 폴더를 골라 주세요.")
+    for _ in range(90):  # 최대 3분 기다림
+        time.sleep(2)
+        new = [v for v in _mounted() if v.name not in before]
+        if new:
+            for v in new:  # 맥을 다시 켜도 자동으로 연결
+                subprocess.run(["osascript", "-e", f'tell application "System Events" to make login item at end with properties '
+                                f'{{path:"{v}", hidden:true}}'], capture_output=True)
+            speak(f"NAS 에 연결됐어요 ({', '.join(v.name for v in new)}). 맥을 다시 켜도 자동으로 연결돼요.")
+            return True
+    speak("아직 연결이 안 됐어요. 창이 안 보이면 Finder 를 눌러 확인해 주세요.")
+    return False
+
+
 def add_archive_folder(command="", remote=False):
     """'아카이브 폴더를 ○○로 등록해 줘' 면 NAS(/Volumes)·문서에서 그 이름의 폴더를 찾고, 아니면 폴더 고르기 창.
     등록하면 바로 색인을 만든다."""
@@ -662,10 +726,8 @@ def add_archive_folder(command="", remote=False):
     elif remote:
         return speak("폴더 고르기 창은 맥미니에서만 떠요. '아카이브 폴더를 ○○로 등록해 줘' 처럼 폴더 이름을 말씀해 주세요.")
     else:
-        mounted = [v.name for v in Path("/Volumes").glob("*") if v.name != "Macintosh HD"]
-        if not mounted:
-            subprocess.run(["open", "-a", "Finder"], check=False)
-            return speak("NAS 가 아직 연결돼 있지 않아요. Finder 에서 Command K 를 누르고 NAS 주소로 연결한 뒤 다시 말씀해 주세요.")
+        if not _mounted() and not connect_nas(command):
+            return
         out = subprocess.run(["osascript", "-e", 'POSIX path of (choose folder with prompt "NAS 에서 소명서·문헌 아카이브 폴더를 골라 주세요" '
                               'default location (POSIX file "/Volumes"))'], capture_output=True, text=True, timeout=300)
         path = out.stdout.strip().rstrip("/")
@@ -1580,6 +1642,11 @@ def _handle_command(command, attachments=""):
         return speak("네이버 메일 연결 칸을 띄웠어요. 새로 만든 애플리케이션 비밀번호를 붙여 넣어 주세요.")
     if NAVER_RE.search(command):
         threading.Thread(target=sync_naver_mail, daemon=True).start()
+        return
+    if NAS_RE.search(command) and not ARCHIVE_ADD_RE.search(command):
+        if getattr(_local, "quiet", False):
+            return speak("NAS 로그인 창은 맥미니 화면에서만 떠요. 맥미니 앞에서 말씀해 주세요.")
+        threading.Thread(target=connect_nas, args=(command,), daemon=True).start()
         return
     if ARCHIVE_ADD_RE.search(command):
         return add_archive_folder(command, remote=getattr(_local, "quiet", False))
