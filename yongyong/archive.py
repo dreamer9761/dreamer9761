@@ -194,6 +194,17 @@ def search(q, n=10):
     return rows
 
 
+LEARN_KINDS = ("소명서 성공례", "소명서", "AI 템플릿", "내용증명 템플릿", "공정거래조정원 사례", "판례")
+
+
+def docs(kinds=LEARN_KINDS, min_chars=200):
+    """학습(플레이북)에 쓸 자료: 글자가 있는 소명서·성공례·템플릿·판례 (rowid, 제목, 종류, 경로, 본문, 수정시각)."""
+    con = db()
+    marks = ",".join("?" * len(kinds))
+    return con.execute(f"SELECT d.rowid, d.title, d.kind, d.path, d.body, f.mtime FROM doc d JOIN files f ON f.id = d.rowid "
+                       f"WHERE d.kind IN ({marks}) AND length(d.body) >= ? ORDER BY d.kind, d.title", (*kinds, min_chars)).fetchall()
+
+
 def show_rows(rows):
     for rid, title, kind, folder, path, snip, _ in rows:
         print(f"#{rid} [{kind}] {title}  ({folder})\n    {snip.replace(chr(10), ' ')}\n    {path}")

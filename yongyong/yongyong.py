@@ -25,6 +25,7 @@ import leave
 import telegram_bot
 import cases
 import archive
+import mailsend
 import youtube
 import news
 import mlx_whisper
@@ -567,6 +568,7 @@ def telegram_message(msg, user):
     def run():
         _local.quiet, _local.voice_reply = True, False  # 집 스피커로 소리 내지 않음
         _local.telegram, _local.telegram_uid, _local.telegram_reply = chat, user["id"], user.get("reply_to")
+        _local.telegram_group = bool(user.get("group"))
         if user.get("staff"):  # 예전에 '난 ○○야' 라고 한 직원이면 그 사람으로
             _WHO.update(name=user["staff"], at=time.time())
         telegram_bot.typing(chat)
@@ -606,6 +608,8 @@ DRAFT_PROMPT = """제휴 추천으로 들어온 신규 상담 고객에게 보�
 보장 조건(착수일부터 6개월 안에 계정이 정상화되지 않으면 결제액의 30% 환불, 단 자료 미제출·연락두절·임의 진행 등 고객 사유는 제외),
 계정 복구 여부는 플랫폼이 최종 판단한다는 점. 복구를 장담하지 말 것. 금액은 정해지지 않았으면 '상담 후 안내'.
 자주 쓰는 문구가 있으면 말투를 참고해: {templates}
+우리 소명 플레이북(과거 성공 사례에서 정리한 것)에서 이 유형에 해당하는 부분이야. 필요 자료 안내와 진행 설명을 이 유형에 맞게 구체적으로 써
+(다른 고객의 이름·상호·계정은 절대 쓰지 말고, 결과를 장담하지 마): {playbook}
 메일 제목 한 줄, 빈 줄, 본문 순서로만 써."""
 
 
@@ -772,6 +776,158 @@ def build_archive_index(announce=True):
         _archiving.release()
 
 
+# ── 소명 플레이북: NAS 아카이브의 소명서·성공례·템플릿·판례를 하나씩 읽고 유형별로 정리 (새 문서만 추가로) ──
+PLAYBOOK = DATA / "playbook.json"      # 문서별 요약 카드 (경로 → {mtime, card})
+PLAYBOOK_MD = DATA / "playbook.md"     # 플랫폼·제재 유형별 정리 (초안 쓸 때 참고)
+LEARN_RE = re.compile(r"(아카이브|소명서|성공\s*사례|성공례|플레이북).{0,12}(학습|공부|익혀|읽고\s*정리|다시\s*정리)")
+_learning = threading.Lock()
+CARD_PROMPT = """아래는 스마트로보코리아 아카이브의 문서들이야 (소명서·성공례·템플릿·판례). 문서마다 요약 카드를 만들어 JSON 배열 한 줄로만 대답해 (다른 말 금지).
+[{{"id": 문서 번호, "platform": "쿠팡/스마트스토어/11번가 등 (없으면 공통)", "sanction": "상표권 신고/저작권 신고/개인정보 위반/판매자 정지/정산 보류 등",
+  "outcome": "복구 성공/일부 성공/거절/진행중/템플릿/판례", "arguments": ["핵심 논리 2~5개"], "evidence": ["제출한 증빙 자료"],
+  "timeline": "걸린 기간·단계 (있으면)", "phrases": ["다시 쓸 만한 문장 1~3개 (고객 이름·상호·계정·상품번호는 빼고)"], "lesson": "한 줄 교훈"}}]
+문서에 없는 내용은 지어내지 말고 빈칸. 개인정보(이름·사업자번호·연락처·계정 ID)는 카드에 넣지 마.
+
+{docs}"""
+SYNTH_PROMPT = """아래는 '{group}' 유형 사건들의 요약 카드야. 이걸로 우리 회사의 소명 플레이북 한 섹션을 마크다운으로 써 줘.
+형식:
+## {group}
+- 잘 통한 핵심 논리 (많이 쓰인 순)
+- 꼭 받아야 할 증빙 자료
+- 진행 단계와 걸린 기간 (1차 소명 → 내용증명 → 공정거래조정원 등)
+- 자주 실패한 이유와 주의할 점
+- 다시 쓸 만한 문장
+- 참고 문서: #번호 목록
+카드에 없는 내용은 지어내지 마. 개인정보는 쓰지 마.
+
+{cards}"""
+
+
+def build_playbook(announce=True):
+    """아카이브 문서를 학습해 플레이북을 만든다. 이미 읽은 문서는 건너뛰고 새로 생기거나 바뀐 것만 읽는다."""
+    if not _learning.acquire(blocking=False):
+        return speak("아카이브 학습을 이미 하고 있어요.") if announce else None
+    try:
+        documents = archive.docs()
+        if not documents:
+            return speak("학습할 문서가 없어요. 먼저 '아카이브 색인 만들어 줘' 라고 해 주세요.") if announce else None
+        state = _json_file(PLAYBOOK, {})
+        todo = [d for d in documents if state.get(d[3], {}).get("mtime") != d[5]]
+        if announce:
+            speak(f"아카이브 문서 {len(documents)}개 중 새로 읽을 {len(todo)}개를 학습할게요. 시간이 꽤 걸려요." if todo
+                  else "새로 학습할 문서는 없어요. 플레이북만 다시 정리할게요.")
+        for k in range(0, len(todo), 4):
+            batch = todo[k:k + 4]
+            FACE.progress("learn", f"아카이브 학습 {k}/{len(todo)}", k * 100 // max(len(todo), 1))
+            text = "\n\n".join(f"=== 문서 #{rid} [{kind}] {title} ===\n{body[:5000]}" for rid, title, kind, path, body, _ in batch)
+            answer = Brain(workdir=DATA, remember=False).ask(CARD_PROMPT.format(docs=text), tools=False)
+            try:
+                cards = {int(c["id"]): c for c in json.loads(answer[answer.index("["): answer.rindex("]") + 1]) if "id" in c}
+            except (ValueError, TypeError, KeyError):
+                log(f"(학습 실패) {answer[:80]}")
+                continue
+            for rid, title, kind, path, body, mtime in batch:
+                if rid in cards:
+                    state[path] = {"mtime": mtime, "id": rid, "title": title, "kind": kind, "card": cards[rid]}
+            PLAYBOOK.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        # 유형별로 묶어서 플레이북 정리
+        groups = {}
+        for v in state.values():
+            c = v["card"]
+            key = (c.get("sanction") or "기타").split("/")[0].strip() or "기타"
+            groups.setdefault(key, []).append({"id": v["id"], "kind": v["kind"], **c})
+        sections = []
+        for n, (group, items) in enumerate(sorted(groups.items(), key=lambda g: -len(g[1]))):
+            FACE.progress("learn", f"플레이북 정리 {n + 1}/{len(groups)}", 90)
+            sections.append(Brain(workdir=DATA, remember=False).ask(
+                SYNTH_PROMPT.format(group=group, cards=json.dumps(items, ensure_ascii=False)[:40000]), tools=False).strip())
+        PLAYBOOK_MD.write_text(f"# 스마트로보코리아 소명 플레이북 ({time.strftime('%Y-%m-%d')} · 문서 {len(state)}개)\n\n"
+                               + "\n\n".join(sections) + "\n", encoding="utf-8")
+        log(f"📘 플레이북: 문서 {len(state)}개, 유형 {len(groups)}개")
+        if announce:
+            with BUSY, deaf():
+                speak(f"학습을 마쳤어요. 문서 {len(state)}개를 {len(groups)}가지 유형으로 정리했어요. "
+                      "이제 상담 답장과 소명서 초안에 반영돼요.")
+    finally:
+        FACE.progress("learn")
+        _learning.release()
+
+
+def playbook_for(query, limit=3000):
+    """플레이북에서 이 사건(플랫폼·사유)과 맞는 섹션들."""
+    if not PLAYBOOK_MD.exists():
+        return ""
+    words = [w for w in re.findall(r"[가-힣A-Za-z0-9]{2,}", query)]
+    sections = re.split(r"(?m)^## ", PLAYBOOK_MD.read_text(encoding="utf-8"))[1:]
+    scored = sorted(sections, key=lambda sec: -sum(sec.count(w) for w in words))
+    out = ""
+    for sec in scored[:3]:
+        if sum(sec.count(w) for w in words) == 0 and out:
+            break
+        out += "## " + sec.strip() + "\n\n"
+    return out[:limit]
+
+
+# ── 고객에게 메일 보내기: 대표님이 '비서야 C2612-001 보내줘' 라고 했을 때만 (자동 발송 안 함) ──
+SEND_RE = re.compile(r"(C\d{4}-\d{3})?.{0,20}(안내\s*)?(메일|초안|답장)?.{0,6}(보내\s*줘|보내줘|발송\s*해|발송해|전송해|보내)")
+CASE_ID_RE = re.compile(r"C\d{4}-\d{3}")
+
+
+def send_case_draft(command):
+    m = CASE_ID_RE.search(command)
+    cid = m.group(0) if m else None
+    if not cid:
+        names = [w for w in re.findall(r"[가-힣A-Za-z0-9]{2,}", command) if w not in ("비서야", "비서", "보내줘", "메일", "초안", "답장", "안내")]
+        cid = next((cases.find(w) for w in names if cases.find(w)), None)
+    if not cid or cid not in cases.load()["cases"]:
+        return speak("어느 고객에게 보낼지 모르겠어요. 'C2612-001 보내줘' 처럼 고객 번호로 말씀해 주세요.")
+    if getattr(_local, "telegram_group", False):
+        return speak("고객 메일 발송은 단톡방이 아니라 개인 대화나 용용이 화면에서만 할 수 있어요.")
+    c = cases.load()["cases"][cid]
+    if not c.get("email") or not c.get("draft"):
+        return speak(f"{cid} 는 {'이메일 주소' if not c.get('email') else '보낼 초안'}가 없어요.")
+    subject, _, body = c["draft"].strip().partition("\n")
+    subject = re.sub(r"^(제목\s*[:：]\s*)", "", subject).strip() or "스마트로보코리아 상담 안내"
+    try:
+        msgid = mailsend.send(c["email"], subject, body.strip())
+    except SystemExit as e:
+        return speak(str(e))
+    except Exception as e:
+        return speak(f"메일을 보내지 못했어요: {e}")
+    cases.update(cid, f"안내 메일 발송 → {c['email']}", status="안내발송" if c["status"] == "접수" else c["status"],
+                 sent_at=time.strftime("%Y-%m-%d %H:%M"), sent_msgid=msgid)
+    speak(f"{cid} {c['name']}님({c['email']})께 '{subject}' 메일을 보냈어요.")
+
+
+# ── 프로젝트 현황: 제휴 상담 고객 전체를 한눈에 ──
+PROJECT_RE = re.compile(r"프로젝트.{0,6}(현황|상황|진행)|(제휴|상담\s*고객).{0,6}(현황|상황|목록)")
+
+
+def project_status():
+    data = cases.load()["cases"]
+    if not data:
+        return "아직 제휴 상담 고객이 없어요."
+    by = {}
+    for c in data.values():
+        by[c["status"]] = by.get(c["status"], 0) + 1
+    month = time.strftime("%Y-%m")
+    paid = sum(c.get("paid") or cases.total(c) for c in data.values() if str(c.get("paid_at", "")).startswith(month))
+    unsent = [f"{cid} {c['name']}" for cid, c in data.items() if c["status"] == "접수" and c.get("draft")]
+    week = time.strftime("%Y-%m-%d", time.localtime(time.time() - 7 * 86400))
+    new = [f"{cid} {c['name']}" for cid, c in data.items() if c.get("created", "") >= week]
+    lines = ["📋 제휴 상담 프로젝트 현황",
+             "상태별: " + ", ".join(f"{k} {v}" for k, v in sorted(by.items(), key=lambda x: cases.STATUSES.index(x[0]) if x[0] in cases.STATUSES else 99)),
+             f"이번 달 입금: {paid:,}원 (부가세 포함)"]
+    if new:
+        lines.append("최근 7일 새 상담: " + ", ".join(new))
+    if unsent:
+        lines.append("✍️ 안내 메일 아직 안 보냄: " + ", ".join(unsent))
+    due = cases.due()
+    if due:
+        lines.append("⏳ 6개월 보장 임박/경과: " + ", ".join(f"{cid} {c['name']}({left}일)" for left, cid, c in due))
+    lines.append("\n진행 중 고객\n" + cases.listing("진행"))
+    return "\n".join(lines)
+
+
 def _intake_notify(text):
     log(text.split("\n")[0])
     FACE.chat("yongyong", text)
@@ -798,13 +954,15 @@ def handle_intake_mail(row):
                         info.get("email") or (re.findall(r"[\w.+-]+@[\w.-]+", sender) or [""])[0],
                         str(info.get("code") or ""), **fields)
         templates = TEMPLATES.read_text(encoding="utf-8")[:3000] if TEMPLATES.exists() else "(없음)"
-        draft = Brain(workdir=DATA, remember=False).ask(DRAFT_PROMPT.format(info=json.dumps(info, ensure_ascii=False),
-                                                                            templates=templates), tools=False).strip()
+        draft = Brain(workdir=DATA, remember=False).ask(DRAFT_PROMPT.format(
+            info=json.dumps(info, ensure_ascii=False), templates=templates,
+            playbook=playbook_for(f"{info.get('platform', '')} {info.get('issue', '')}") or "(아직 없음)"), tools=False).strip()
         cases.update(cid, "첫 안내 초안 작성", draft=draft)
         refs = archive_refs(f"{info.get('platform', '')} {info.get('issue', '')}")
         _intake_notify(f"📮 새 제휴 상담 접수 [{cid}]\n{info.get('summary', '')}\n제휴 코드: {info.get('code') or '없음'}\n"
                        + (f"\n📚 아카이브 참고 자료\n{refs}\n" if refs else "")
-                       + f"\n✍️ 첫 안내 메일 초안 (확인 후 Gmail 에서 보내 주세요)\n\n{draft}")
+                       + f"\n✍️ 첫 안내 메일 초안\n\n{draft}\n\n"
+                       f"👉 그대로 보내려면 '비서야 {cid} 보내줘', 고치려면 '비서야 {cid} 초안에서 ○○ 고쳐줘' (개인 대화에서)")
     elif kind == "입금알림":
         amount = int(re.sub(r"[^\d]", "", str(info.get("amount") or 0)) or 0)
         payer = str(info.get("payer") or "")
@@ -943,7 +1101,7 @@ def system_prompt():
     ev = evidence_dir()
     persona = (PERSONA.replace("{EVIDENCE}", ev or "(아직 없음 — 대표님께 '증빙 폴더 설정해 줘' 라고 해 달라고 안내)")
                .replace("{WEATHER}", str(HERE / "weather.py")).replace("{NEWS}", str(HERE / "news.py"))
-               .replace("{KMONG}", str(HERE / "kmong.py")).replace("{KMONG_REPORT}", str(REPORTS["크몽"][1])).replace("{SALES}", str(DATA / "sales.md")).replace("{GENIE}", str(HERE / "genie.py")).replace("{HUB}", str(HERE / "hub.py")).replace("{DOCREAD}", str(HERE / "docread.py")).replace("{EVIDENCE_INDEX}", str(EVIDENCE_INDEX_MD)).replace("{MAILINDEX}", str(HERE / "mailindex.py")).replace("{PY}", sys.executable).replace("{LEAVE}", str(HERE / "leave.py")).replace("{CASES}", str(HERE / "cases.py")).replace("{CONTRACT}", str(HERE / "contract.py")).replace("{ARCHIVE}", str(HERE / "archive.py"))
+               .replace("{KMONG}", str(HERE / "kmong.py")).replace("{KMONG_REPORT}", str(REPORTS["크몽"][1])).replace("{SALES}", str(DATA / "sales.md")).replace("{GENIE}", str(HERE / "genie.py")).replace("{HUB}", str(HERE / "hub.py")).replace("{DOCREAD}", str(HERE / "docread.py")).replace("{EVIDENCE_INDEX}", str(EVIDENCE_INDEX_MD)).replace("{MAILINDEX}", str(HERE / "mailindex.py")).replace("{PY}", sys.executable).replace("{LEAVE}", str(HERE / "leave.py")).replace("{CASES}", str(HERE / "cases.py")).replace("{CONTRACT}", str(HERE / "contract.py")).replace("{ARCHIVE}", str(HERE / "archive.py")).replace("{PLAYBOOK}", str(PLAYBOOK_MD))
                .replace("{DRAFT}", str(DRAFT)).replace("{BLOG_DIR}", str(BLOG_DIR)).replace("{TEMPLATES}", str(DATA / "kmong_templates.md"))
                .replace("{TODAY}", time.strftime("%Y-%m-%d (%a)")))
     return f"{persona}\n\n기억 (파일: {MEMO})\n{memo}\n"
@@ -1216,7 +1374,8 @@ def schedule_loop():
                 ("blog", blog_at if WEEKDAYS[time.localtime().tm_wday] == blog_day else "", blog_week),
                 ("mailindex", "03:10" if MODE.get("mail_dirs") else "", lambda: build_mail_index(announce=False)),
                 ("guarantee", "09:05", guarantee_check),
-                ("archive", "03:30" if archive.folders() else "", lambda: build_archive_index(announce=False))]
+                ("archive", "03:30" if archive.folders() else "", lambda: build_archive_index(announce=False)),
+                ("playbook", "04:30" if archive.folders() else "", lambda: build_playbook(announce=False))]
         for name, at, job in jobs:
             if at and now == at and (name, today) not in done:
                 done.add((name, today))
@@ -1650,6 +1809,14 @@ def _handle_command(command, attachments=""):
             return speak("NAS 로그인 창은 맥미니 화면에서만 떠요. 맥미니 앞에서 말씀해 주세요.")
         threading.Thread(target=connect_nas, args=(command,), daemon=True).start()
         return
+    if LEARN_RE.search(command):
+        threading.Thread(target=build_playbook, daemon=True).start()
+        return
+    if PROJECT_RE.search(command):
+        return speak(project_status())
+    if "크몽" not in command and (CASE_ID_RE.search(command) and SEND_RE.search(command)
+                                 or re.search(r"안내\s*메일.{0,8}(보내|발송)", command)):
+        return send_case_draft(command)
     if ARCHIVE_ADD_RE.search(command):
         return add_archive_folder(command, remote=getattr(_local, "quiet", False))
     if ARCHIVE_RE.search(command):

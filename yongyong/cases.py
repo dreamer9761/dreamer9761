@@ -38,7 +38,7 @@ def total(c):
     """받을(받은) 돈 = 공급가액 + 부가세."""
     return c.get("amount", 0) + vat(c.get("amount", 0))
 STATUSES = ["접수", "안내발송", "계약대기", "입금대기", "입금완료", "착수", "해결", "환불대상", "환불완료", "종료"]
-FIELDS = ["name", "company", "biz_no", "email", "phone", "platform", "account", "issue", "code", "amount", "status", "note", "receipt"]
+FIELDS = ["name", "company", "biz_no", "email", "phone", "platform", "account", "issue", "code", "amount", "status", "note", "receipt", "draft"]
 _lock = threading.Lock()
 
 
