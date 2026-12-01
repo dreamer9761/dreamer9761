@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>스마트로보코리아 · 판매 계정 정지 상담</title>
+<meta name="description" content="쿠팡·스마트스토어 등 온라인 판매 계정 정지·상품 판매 중지 상담. 몇 가지 질문에 답하시면 담당자가 메일로 안내드립니다.">
+<meta property="og:title" content="스마트로보코리아 · 판매 계정 정지 상담">
+<meta property="og:description" content="판매 계정이 정지되셨나요? 1분 질문으로 상담을 접수하세요.">
+<meta property="og:image" content="logo.png">
+<link rel="icon" href="logo.png">
+<style>
+  :root {
+    --blue: #1f4fa8; --blue-2: #3b6fd4; --sky: #e8eef9; --ink: #1d2433; --muted: #66708a;
+    --line: #d9e0ee; --bg: #f7f9fd; --card: #ffffff; --ok: #1f9e6c; --err: #c01f2f;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.6 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; }
+  a { color: var(--blue); }
+  header { text-align: center; padding: 28px 16px 8px; }
+  header img { height: 92px; }
+  header h1 { margin: 10px 0 4px; font-size: clamp(20px, 5vw, 28px); }
+  header p { margin: 0; color: var(--muted); }
+  main { max-width: 640px; margin: 18px auto 40px; padding: 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px 22px;
+    box-shadow: 0 6px 24px rgba(31, 79, 168, .07); }
+  .bar { height: 6px; background: var(--sky); border-radius: 4px; overflow: hidden; margin-bottom: 18px; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--blue), var(--blue-2)); transition: width .3s; }
+  .step-no { color: var(--blue); font-weight: 700; font-size: 14px; }
+  h2 { margin: 4px 0 6px; font-size: 21px; }
+  .hint { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
+  .opts { display: grid; gap: 10px; }
+  .opts.two { grid-template-columns: 1fr 1fr; }
+  .opt { text-align: left; border: 1.5px solid var(--line); background: #fff; border-radius: 12px; padding: 13px 14px;
+    font: inherit; cursor: pointer; transition: border-color .15s, background .15s; }
+  .opt:hover { border-color: var(--blue-2); }
+  .opt.on { border-color: var(--blue); background: var(--sky); font-weight: 600; }
+  .opt small { display: block; color: var(--muted); font-weight: 400; font-size: 13px; }
+  label.f { display: block; font-weight: 600; margin: 14px 0 6px; font-size: 15px; }
+  label.f em { color: var(--err); font-style: normal; }
+  input[type=text], input[type=email], input[type=tel], textarea {
+    width: 100%; border: 1.5px solid var(--line); border-radius: 10px; padding: 11px 12px; font: inherit; background: #fff; }
+  input:focus, textarea:focus { outline: none; border-color: var(--blue-2); }
+  textarea { min-height: 120px; resize: vertical; }
+  .agree { display: flex; gap: 10px; align-items: flex-start; margin-top: 16px; font-size: 14px; color: var(--ink); }
+  .agree input { margin-top: 4px; width: 18px; height: 18px; }
+  details.terms { margin-top: 6px; font-size: 13px; color: var(--muted); }
+  .nav { display: flex; gap: 10px; margin-top: 22px; }
+  .btn { flex: 1; border: 0; border-radius: 12px; padding: 14px; font-family: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
+  .btn.main { background: var(--blue); color: #fff; }
+  .btn.main:disabled { background: #a9b8d8; cursor: default; }
+  .btn.ghost { background: var(--sky); color: var(--blue); flex: 0 0 96px; }
+  .msg { min-height: 22px; margin-top: 10px; color: var(--err); font-size: 14px; }
+  .done { text-align: center; }
+  .done .big { font-size: 46px; }
+  .steps { text-align: left; background: var(--sky); border-radius: 12px; padding: 14px 18px; margin: 16px 0; }
+  .steps li { margin: 4px 0; }
+  .note { font-size: 13px; color: var(--muted); }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 16px 30px; }
+  .hp { position: absolute; left: -9999px; }
+  @media (max-width: 420px) { .opts.two { grid-template-columns: 1fr; } .card { padding: 22px 16px; } }
+</style>
+</head>
+<body>
+<header>
+  <img src="logo.png" alt="스마트로보코리아 SMARTROBOKOREA">
+  <h1>판매 계정 정지 상담</h1>
+  <p>몇 가지 질문에 답해 주시면, 담당자가 확인 후 메일로 안내드립니다.</p>
+</header>
+
+<main>
+  <div class="card" id="card">
+    <div class="bar"><i id="bar"></i></div>
+    <div id="step"></div>
+    <div class="msg" id="msg"></div>
+    <div class="nav">
+      <button class="btn ghost" id="back" type="button">이전</button>
+      <button class="btn main" id="next" type="button">다음</button>
+    </div>
+  </div>
+</main>
+
+<footer>
+  © 스마트로보코리아 · 상담 접수: <a href="mailto:smartrobo.help@gmail.com">smartrobo.help@gmail.com</a><br>
+  본 상담은 온라인 판매 계정 대응 컨설팅이며, 계정 복구 여부는 각 플랫폼이 최종 판단합니다.
+</footer>
+
+<script>
+// 상담 접수: 단계별 질문 → 마지막에 접수 메일 주소로 보냄 (폼 전송 서비스 FormSubmit 사용, 서버 없음)
+const ENDPOINT = "https://formsubmit.co/ajax/smartrobo.help@gmail.com";
+const params = new URLSearchParams(location.search);
+const A = { code: (params.get("code") || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 30) };
+
+const STEPS = [
+  { key: "seller", q: "온라인 판매자(셀러)이신가요?", hint: "쿠팡·스마트스토어 등에서 상품을 판매하고 계신지 알려 주세요.", two: true,
+    opts: ["네, 판매자입니다", "아니요 / 판매 준비 중입니다"] },
+  { key: "platform", q: "어느 플랫폼의 문제인가요?", hint: "가장 급한 곳 하나를 골라 주세요. 여러 곳이면 마지막 단계에서 적어 주세요.", two: true,
+    opts: ["쿠팡", "네이버 스마트스토어", "11번가", "G마켓 · 옥션", "카카오 쇼핑", "기타"], other: "플랫폼 이름" },
+  { key: "type", q: "어떤 형태의 제재를 받으셨나요?", hint: "플랫폼에서 받은 안내에 가장 가까운 것을 골라 주세요.",
+    opts: [["판매자 계정 정지", "계정 전체로 판매가 막힘"], ["상품 판매 중지", "일부 상품만 노출·판매 중지"],
+           ["상표권 · 저작권 신고", "권리자 신고로 인한 제재"], ["개인정보 · 정책 위반", "개인정보보호, 상품등록 정책 등"],
+           ["정산 보류", "판매대금 지급이 멈춤"], ["반복 위반 · 영구 정지", "연관 계정 포함"], ["기타", ""]], other: "제재 내용" },
+  { key: "when", q: "언제 제재를 받으셨나요?", hint: "대략적인 시기면 충분해요.", two: true,
+    opts: ["일주일 이내", "한 달 이내", "1~3개월 전", "3개월보다 오래됨"] },
+  { key: "appeal", q: "지금까지 소명(이의 신청)을 하셨나요?", hint: "",
+    opts: ["아직 하지 않았어요", "한 번 제출했는데 거절됐어요", "여러 번 제출했지만 해결되지 않았어요", "다른 업체에 맡긴 적이 있어요"] },
+  { key: "detail", q: "상황을 간단히 적어 주세요", hint: "받으신 안내 문구, 정지된 상품, 궁금한 점 등을 자유롭게 적어 주세요. 캡처는 접수 후 안내 메일에 회신으로 보내 주시면 됩니다.",
+    textarea: true, optional: true },
+  { key: "contact", q: "연락받으실 정보를 남겨 주세요", hint: "확인 후 1영업일 안에 메일로 연락드립니다.", contact: true },
+];
+let i = 0;
+const $ = (id) => document.getElementById(id);
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function render() {
+  const s = STEPS[i];
+  $("bar").style.width = Math.round((i / STEPS.length) * 100) + "%";
+  $("msg").textContent = "";
+  $("back").style.visibility = i ? "visible" : "hidden";
+  $("next").textContent = s.contact ? "상담 접수하기" : "다음";
+  let html = `<div class="step-no">${i + 1} / ${STEPS.length}</div><h2>${s.q}</h2><p class="hint">${s.hint}</p>`;
+  if (s.opts) {
+    html += `<div class="opts${s.two ? " two" : ""}">` + s.opts.map((o) => {
+      const [t, sub] = Array.isArray(o) ? o : [o, ""];
+      return `<button type="button" class="opt${A[s.key] === t ? " on" : ""}" data-v="${esc(t)}">${esc(t)}${sub ? `<small>${esc(sub)}</small>` : ""}</button>`;
+    }).join("") + `</div>`;
+    if (s.other) html += `<div id="other" ${A[s.key] === "기타" ? "" : "hidden"}><label class="f">${s.other}</label>
+      <input type="text" id="otherIn" maxlength="80" value="${esc(A[s.key + "_other"] || "")}"></div>`;
+  }
+  if (s.textarea) html += `<textarea id="ta" maxlength="3000" placeholder="예) 11월 20일 쿠팡에서 상표권 신고로 상품 3개가 판매 중지됐다는 안내를 받았습니다...">${esc(A[s.key] || "")}</textarea>`;
+  if (s.contact) html += `
+    <label class="f">성함 <em>*</em></label><input type="text" id="name" maxlength="40" autocomplete="name" value="${esc(A.name || "")}">
+    <label class="f">상호(스토어 이름)</label><input type="text" id="company" maxlength="60" value="${esc(A.company || "")}">
+    <label class="f">이메일 <em>*</em></label><input type="email" id="email" maxlength="80" autocomplete="email" value="${esc(A.email || "")}">
+    <label class="f">휴대폰</label><input type="tel" id="phone" maxlength="20" autocomplete="tel" value="${esc(A.phone || "")}">
+    <label class="f">추천(프로모션) 코드</label><input type="text" id="code" maxlength="30" placeholder="있으면 입력" value="${esc(A.code || "")}">
+    <input type="text" class="hp" id="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+    <label class="agree"><input type="checkbox" id="agree" ${A.agree ? "checked" : ""}>
+      <span>[필수] 상담을 위한 개인정보 수집·이용에 동의합니다.
+      <details class="terms"><summary>내용 보기</summary>
+        수집 항목: 성함, 상호, 이메일, 휴대폰, 상담 내용 · 목적: 상담 답변과 계약 안내 ·
+        보유 기간: 상담 종료 후 1년 (계약 시 계약서에 따름) · 동의를 거부할 수 있으나, 거부하면 상담을 접수할 수 없습니다.
+      </details></span></label>`;
+  $("step").innerHTML = html;
+  document.querySelectorAll(".opt").forEach((b) => b.onclick = () => {
+    A[s.key] = b.dataset.v;
+    document.querySelectorAll(".opt").forEach((x) => x.classList.toggle("on", x === b));
+    if (s.other) $("other").hidden = b.dataset.v !== "기타";
+    if (!(s.other && b.dataset.v === "기타")) setTimeout(next, 180);  // 고르면 바로 다음으로
+  });
+}
+
+function collect() {
+  const s = STEPS[i];
+  if (s.other && $("otherIn")) A[s.key + "_other"] = $("otherIn").value.trim();
+  if (s.textarea) A[s.key] = $("ta").value.trim();
+  if (s.contact) ["name", "company", "email", "phone", "code"].forEach((k) => A[k] = $(k).value.trim()), A.agree = $("agree").checked;
+}
+
+function valid() {
+  const s = STEPS[i];
+  if (s.opts && !A[s.key]) return "하나를 골라 주세요.";
+  if (s.other && A[s.key] === "기타" && !A[s.key + "_other"]) return `${s.other}을(를) 적어 주세요.`;
+  if (s.contact) {
+    if (!A.name) return "성함을 적어 주세요.";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(A.email)) return "이메일 주소를 확인해 주세요.";
+    if (!A.agree) return "개인정보 수집·이용에 동의해 주셔야 접수할 수 있어요.";
+  }
+  return "";
+}
+
+async function submit() {
+  if ($("hp").value) return;  // 스팸 봇
+  const pick = (k) => A[k] === "기타" ? `기타: ${A[k + "_other"]}` : A[k];
+  const data = {
+    _subject: `[웹 상담] ${pick("platform")} · ${pick("type")} · ${A.company || A.name}${A.code ? " · 코드 " + A.code : ""}`,
+    _template: "table", _captcha: "false",
+    "접수 경로": "공식 웹 상담 페이지",
+    "판매자 여부": A.seller, "플랫폼": pick("platform"), "제재 형태": pick("type"),
+    "제재 시기": A.when, "소명 이력": A.appeal, "상황 설명": A.detail || "(없음)",
+    "성함": A.name, "상호": A.company || "-", email: A.email, "휴대폰": A.phone || "-",
+    "프로모션 코드": A.code || "-", "개인정보 동의": "동의함", "접수 시각": new Date().toLocaleString("ko-KR"),
+  };
+  $("next").disabled = true;
+  $("next").textContent = "접수 중…";
+  try {
+    const r = await fetch(ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+                                      body: JSON.stringify(data) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || String(j.success) === "false") throw new Error(j.message || r.status);
+    done();
+  } catch (e) {
+    $("msg").innerHTML = `접수가 되지 않았어요. 잠시 뒤 다시 눌러 주시거나 <a href="mailto:smartrobo.help@gmail.com">smartrobo.help@gmail.com</a>으로 메일 주세요.`;
+    $("next").disabled = false;
+    $("next").textContent = "상담 접수하기";
+  }
+}
+
+function done() {
+  $("bar").style.width = "100%";
+  $("card").innerHTML = `<div class="done"><div class="big">✅</div><h2>상담이 접수되었습니다</h2>
+    <p class="hint">${esc(A.name)}님, 남겨 주신 메일(${esc(A.email)})로 1영업일 안에 안내드리겠습니다.</p>
+    <ol class="steps">
+      <li>담당자가 상황을 확인하고 <b>필요 자료와 진행 방법</b>을 메일로 안내드립니다.</li>
+      <li>진행을 원하시면 <b>전용 계약서</b>에 서명하시고, 계좌이체로 결제합니다 (부가세 별도, 세금계산서·현금영수증 발행).</li>
+      <li>자료를 모두 받은 날부터 착수하며, <b>6개월 안에 정상화되지 않으면 결제액의 30%를 환불</b>해 드립니다 (계약서 조건에 따름).</li>
+    </ol>
+    <p class="note">안내 메일이 오지 않으면 스팸함을 확인해 주세요.</p></div>`;
+}
+
+function next() {
+  collect();
+  const err = valid();
+  if (err) { $("msg").textContent = err; return; }
+  if (STEPS[i].key === "seller" && A.seller.startsWith("아니요")) {
+    A.detail = (A.detail || "") + " [판매 준비 중 / 비판매자 문의]";
+  }
+  if (STEPS[i].contact) return submit();
+  i += 1;
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+$("next").onclick = next;
+$("back").onclick = () => { collect(); if (i) { i -= 1; render(); } };
+render();
+</script>
+</body>
+</html>
