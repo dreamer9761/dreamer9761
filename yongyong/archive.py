@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DB = HERE / "data" / "archive.db"
 CONF = HERE / "data" / "archive.json"
-TEXT_EXT = {".docx", ".pdf", ".hwp", ".hwpx", ".txt", ".md"}
+TEXT_EXT = {".docx", ".pdf", ".hwp", ".hwpx", ".txt", ".md", ".eml"}
 NAME_EXT = {".doc", ".xlsx", ".pptx", ".jpg", ".jpeg", ".png", ".heic", ".zip"}
 MAX_CHARS = 60000
 
@@ -39,9 +39,21 @@ def folders():
         return []
 
 
+FOLDER_KINDS = [  # sellerdoctor 아카이브의 폴더 → 종류 (폴더 이름에 이 말이 들어 있으면)
+    ("소명서_성공례", "소명서 성공례"), ("판례", "판례"), ("논문", "논문자료"), ("내용증명", "내용증명 템플릿"),
+    ("KOFAIR", "공정거래조정원 사례"), ("AI제공템플릿", "AI 템플릿"), ("셀러상담", "셀러 상담내역"),
+    ("메일보관", "메일"), ("크몽수집", "크몽 수집"),
+]
+SKIP_DIRS = {"#recycle", "@eaDir", "#snapshot", ".Trashes", ".DS_Store"}
+
+
 def kind_of(path):
-    """파일 이름·폴더로 대강의 종류 (검색 결과에 보여 주기용)."""
-    s = str(path)
+    """폴더·파일 이름으로 종류 (검색 결과에 보여 주기용)."""
+    for part in Path(path).parts:
+        for key, kind in FOLDER_KINDS:
+            if key.lower() in part.lower():
+                return kind
+    s = Path(path).name
     for k, words in (("소명서", ("소명", "이의", "해명")), ("내용증명", ("내용증명",)), ("판례·결정", ("판례", "판결", "결정", "심결")),
                      ("법령·정책", ("법", "정책", "약관", "가이드", "규정")), ("공문·회신", ("회신", "답변", "공문", "안내"))):
         if any(w in s for w in words):
@@ -115,6 +127,13 @@ def extract(path):
             return text_hwpx(path)
         if ext == ".hwp":
             return text_hwp(path)
+        if ext == ".eml":
+            import email
+            from email import policy
+            import mailindex
+            msg = email.message_from_bytes(path.read_bytes(), policy=policy.default)
+            body, files = mailindex.text_of(msg)
+            return f"제목: {msg.get('Subject', '')}\n보낸 사람: {msg.get('From', '')}\n날짜: {msg.get('Date', '')}\n첨부: {files}\n\n{body}"
         if ext in (".txt", ".md"):
             return path.read_text(encoding="utf-8", errors="replace")
     except Exception as e:  # 깨지거나 암호 걸린 파일은 이름만
@@ -127,7 +146,8 @@ def build():
     roots = [Path(f) for f in folders()]
     missing = [str(r) for r in roots if not r.is_dir()]
     files = [p for r in roots if r.is_dir() for p in r.rglob("*")
-             if p.is_file() and not p.name.startswith((".", "~$")) and p.suffix.lower() in TEXT_EXT | NAME_EXT]
+             if p.is_file() and not p.name.startswith((".", "~$")) and p.suffix.lower() in TEXT_EXT | NAME_EXT
+             and not SKIP_DIRS & set(p.relative_to(r).parts)]  # 휴지통·시놀로지 미리보기 폴더 제외
     added = 0
     for n, p in enumerate(files, 1):
         mtime = p.stat().st_mtime
