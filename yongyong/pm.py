@@ -55,7 +55,8 @@ def find_dbs(root):
         if p.is_file() and p.suffix.lower() in (".db", ".sqlite", ".sqlite3") and p.name not in SKIP_DB \
                 and "emails" not in p.relative_to(root).parts[:1] and not p.name.startswith("."):
             out.append(p)
-    return sorted(out, key=lambda p: p.stat().st_mtime, reverse=True)
+    out.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return sorted(out, key=lambda p: "backup" in p.name.lower())  # 운영 DB 먼저, 백업은 뒤로 (각각 최신순)
 
 
 def snapshot(db):
@@ -69,7 +70,9 @@ def snapshot(db):
             shutil.copy2(src, Path(str(dst) + suffix))
         elif Path(str(dst) + suffix).exists() and suffix:
             Path(str(dst) + suffix).unlink()
-    return sqlite3.connect(f"file:{dst}?mode=ro", uri=True)
+    con = sqlite3.connect(dst, timeout=5)  # 복사본(우리 것)이라 열어도 원본에는 영향 없음 — WAL 내용까지 반영됨
+    con.execute("PRAGMA query_only = ON")
+    return con
 
 
 def tables(con):
@@ -97,7 +100,15 @@ def guess(cols):
     return found
 
 
+PM_AI_MAP = {"id": "id", "title": "report_type", "customer": "company_name", "status": "status", "stage": "ai_stage",
+             "group": "ai_stage_group", "due": "next_action_date", "updated": "updated_at", "created": "received_at",
+             "note": "ai_next_action", "waiting": "ai_waiting_on", "summary": "ai_summary", "round": "ai_round_no",
+             "seller": "seller_id", "next": "next_action"}
+
+
 def score(name, cols, n):
+    if name == "cases" and {"ai_stage", "company_name", "next_action_date"} <= set(cols):
+        return 100 + (1 if n else -50), {k: v for k, v in PM_AI_MAP.items() if v in cols}
     g = guess(cols)
     s = sum(w for role, w in (("status", 3), ("stage", 3), ("title", 2), ("customer", 2), ("due", 1), ("updated", 1)) if role in g)
     if re.search(r"case|project|task|job|과제|사건|건", name, re.I):
@@ -112,7 +123,10 @@ def setup(root=DEFAULT_ROOT):
         sys.exit(f"{root} 폴더가 없어요. NAS 의 srpm 을 먼저 연결해 주세요 (Finder → 서버에 연결 → smb://NAS주소/srpm).")
     best = None
     report = []
-    for db in find_dbs(root):
+    dbs = find_dbs(root)
+    live = [d for d in dbs if "backup" not in d.name.lower()]
+    backups = [d for d in dbs if "backup" in d.name.lower()]
+    for db in live + backups[:1]:  # 운영 DB 들과 가장 최근 백업 하나만 살펴봄
         try:
             con = snapshot(db)
             for name, cols, n in tables(con):
@@ -122,11 +136,11 @@ def setup(root=DEFAULT_ROOT):
                     best = (s, str(db), name, g, n)
         except sqlite3.DatabaseError as e:
             report.append(f"{db.name}: 읽지 못함 ({e})")
-    att = next((str(p) for p in find_dbs(root) if p.name == "attachment_text.db"), "")
+    att = next((str(p) for p in dbs if p.name == "attachment_text.db"), "")
     c = conf()
     c.update(root=str(root), attachments=att)
     if best and best[0] >= 3:
-        c.update(db=best[1], table=best[2], map=best[3], rows=best[4])
+        c.update(db=best[1], table=best[2], map=best[3], rows=best[4], backup_only="backup" in Path(best[1]).name.lower())
     save(c)
     return c, report
 
@@ -155,7 +169,7 @@ def label(r, m):
 
 
 def is_done(r, m):
-    text = " ".join(str(r.get(m[k]) or "") for k in ("status", "stage") if m.get(k)).lower()
+    text = " ".join(str(r.get(m[k]) or "") for k in ("status", "stage", "group") if m.get(k)).lower()
     return any(w in text for w in DONE_WORDS)
 
 
@@ -168,8 +182,43 @@ def overdue(r, m):
         return False
 
 
+def _date(v):
+    try:
+        return dt.date.fromisoformat(str(v)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def status_pm(rows, m):
+    today = dt.date.today()
+    active = [r for r in rows if not is_done(r, m)]
+    group = {}
+    for r in active:
+        k = str(r.get(m["group"]) or r.get(m.get("stage")) or "단계 없음")
+        group[k] = group.get(k, 0) + 1
+    waiting = {}
+    for r in active:
+        k = str(r.get(m.get("waiting", "")) or "-")
+        waiting[k] = waiting.get(k, 0) + 1
+    late = [r for r in active if _date(r.get(m.get("due"))) and _date(r[m["due"]]) < today]
+    soon = [r for r in active if _date(r.get(m.get("due"))) and today <= _date(r[m["due"]]) <= today + dt.timedelta(days=7)]
+    note = lambda r: f" → {r.get(m['note'])}" if m.get("note") and r.get(m["note"]) else ""  # noqa: E731
+    due = lambda r: f" ({r.get(m['due'])})" if m.get("due") and r.get(m["due"]) else ""  # noqa: E731
+    src = "  ※ 10월 백업 기준 — PM AI 운영 DB 를 읽지 못했어요" if conf().get("backup_only") else ""
+    lines = [f"🗂️ PM AI 과제 {len(rows)}건 · 진행 중 {len(active)}건{src}",
+             "단계별: " + ", ".join(f"{k} {v}" for k, v in sorted(group.items(), key=lambda x: -x[1])[:8]),
+             "누구 차례: " + ", ".join(f"{k} {v}" for k, v in sorted(waiting.items(), key=lambda x: -x[1])[:5])]
+    if late:
+        lines.append(f"⚠️ 다음 할 일 날짜 지남 {len(late)}건:\n" + "\n".join("· " + label(r, m) + note(r) + due(r) for r in late[:8]))
+    if soon:
+        lines.append(f"📅 이번 주 할 일 {len(soon)}건:\n" + "\n".join("· " + label(r, m) + note(r) + due(r) for r in soon[:8]))
+    return "\n".join(lines)
+
+
 def status():
     rows, m = _rows()
+    if m.get("group"):
+        return status_pm(rows, m)
     by = {}
     for r in rows:
         key = str(r.get(m["status"]) or r.get(m.get("stage", "")) or "상태 없음") if m.get("status") or m.get("stage") else "전체"
@@ -197,9 +246,20 @@ def show(key):
     if not r:
         return "그 번호의 과제가 없어요."
     out = [label(r, m)] + [f"{k}: {v}" for k, v in r.items() if k != "_rowid" and v not in (None, "") and len(str(v)) < 300]
+    cid = r.get(m.get("id"), r["_rowid"])
+    try:
+        con = snapshot(conf()["db"])
+        tl = con.execute("SELECT entry_date, stage, content, result FROM timeline_entries WHERE case_id = ? "
+                         "ORDER BY entry_date DESC, seq DESC LIMIT 5", (cid,)).fetchall()
+        if tl:
+            out.append("최근 진행 기록:\n" + "\n".join(f"· {d} [{st}] {str(c)[:80]} {('→ ' + str(res)) if res else ''}" for d, st, c, res in tl))
+        n = con.execute("SELECT count(*) FROM emails WHERE case_id = ?", (cid,)).fetchone()[0]
+        out.append(f"연결된 메일: {n}통")
+    except sqlite3.Error:
+        pass
     att = conf().get("attachments")
     if att and Path(att).exists():
-        n = snapshot(att).execute("SELECT count(*) FROM attachment_text WHERE case_id = ?", (r.get(m.get("id"), r["_rowid"]),)).fetchone()[0]
+        n = snapshot(att).execute("SELECT count(*) FROM attachment_text WHERE case_id = ?", (cid,)).fetchone()[0]
         out.append(f"연결된 메일 첨부: {n}개")
     return "\n".join(out)
 
@@ -230,9 +290,16 @@ if __name__ == "__main__":
         else:
             print("\n❌ 과제 진행현황으로 보이는 표를 찾지 못했어요. 위 목록을 보여 주세요.")
     elif cmd == "schema":
-        for db in find_dbs(conf().get("root", DEFAULT_ROOT)):
-            for name, cols, n in tables(snapshot(db)):
-                print(f"{db.name} · {name} ({n}행): {', '.join(cols)}")
+        dbs = find_dbs(conf().get("root", DEFAULT_ROOT))
+        backups = [d for d in dbs if "backup" in d.name.lower()]
+        for db in [d for d in dbs if "backup" not in d.name.lower()] + backups[:1]:
+            try:
+                for name, cols, n in tables(snapshot(db)):
+                    print(f"{db.name} · {name} ({n}행): {', '.join(cols)}")
+            except (sqlite3.Error, OSError) as e:
+                print(f"{db.name}: 읽지 못함 ({e})")
+        if len(backups) > 1:
+            print(f"(백업 {len(backups) - 1}개 더 있음 — 생략)")
     elif cmd == "status":
         print(status())
     elif cmd == "list":
