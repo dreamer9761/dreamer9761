@@ -51,6 +51,7 @@ if [[ -f data/remote.json ]]; then
         open -a Tailscale 2>/dev/null || true
       else
         "$TS" serve --bg 8765 >/dev/null 2>&1 || echo "⚠️  Tailscale 연결을 열지 못했어요. ./remote_setup.sh 를 실행해 주세요."
+        [[ -f data/miniapp.json ]] && { "$TS" funnel --bg --https=8443 http://127.0.0.1:8766 >/dev/null 2>&1 || echo "⚠️  텔레그램 현황보기 주소를 열지 못했어요 (python3 miniapp.py setup)."; }
       fi
       break
     fi

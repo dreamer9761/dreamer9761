@@ -103,16 +103,17 @@ def send(chat_id, text, reply_to=None):
 
 
 def send_buttons(chat_id, text, buttons, reply_to=None):
-    """링크 버튼이 달린 메시지. buttons = [(글자, 주소), ...] → 한 줄에 하나씩."""
+    """링크 버튼이 달린 메시지. buttons = [(글자, 주소), ...] → 한 줄에 하나씩. (글자, 주소, "app") 은 미니앱 팝업 (개인 대화만)."""
     params = {"chat_id": chat_id, "text": str(text).strip()[:MAX_LEN] or "…",
-              "reply_markup": {"inline_keyboard": [[{"text": t, "url": u}] for t, u in buttons]}}
+              "reply_markup": {"inline_keyboard": [[{"text": b[0], "web_app": {"url": b[1]}} if len(b) > 2 and b[2] == "app"
+                                                    else {"text": b[0], "url": b[1]}] for b in buttons]}}
     if reply_to:
         params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
     try:
         api("sendMessage", **params)
     except Exception as e:
         print(f"(텔레그램 버튼 보내기 실패) {e}", flush=True)
-        send(chat_id, text + "\n" + "\n".join(f"{t}: {u}" for t, u in buttons), reply_to)
+        send(chat_id, text + "\n" + "\n".join(f"{b[0]}: {b[1]}" for b in buttons), reply_to)
 
 
 def typing(chat_id):

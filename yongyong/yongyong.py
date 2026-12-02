@@ -27,6 +27,7 @@ import cases
 import archive
 import mailsend
 import pm
+import miniapp
 import youtube
 import news
 import mlx_whisper
@@ -931,7 +932,7 @@ def connect_pm(command=""):
     speak("PM AI 과제 데이터를 연결했어요. 앞으로 '프로젝트 현황'에 함께 나와요.\n" + summary)
 
 
-PAGES_RE = re.compile(r"^/(pm|map|pages)(@\w+)?$|현황\s*(페이지|버튼|판\s*링크)|연관\s*계정\s*맵|과제\s*현황\s*(페이지|버튼)", re.I)
+PAGES_RE = re.compile(r"^/(pm|map|pages)(@\w+)?$|현황\s*보기|현황\s*(페이지|버튼|판\s*링크)|연관\s*계정\s*맵|과제\s*현황\s*(페이지|버튼)", re.I)
 
 
 ASSOC_RE = re.compile(r"연관\s*계정.{0,8}(현황|목록|표|상태|알려|보여|있)|회원별.{0,6}(계정|연관)")
@@ -953,17 +954,26 @@ def ts_url():
     return ""
 
 
-def send_pages(text="📊 아래 버튼을 누르면 따로 페이지로 열려요."):
-    """텔레그램에 '과제 현황'·'연관계정 맵' 페이지 버튼 보내기 (Tailscale 연결된 폰 + 용용이 로그인 필요)."""
+def send_pages(text="📊 현황보기 — 버튼을 누르면 텔레그램 안에서 열려요."):
+    """텔레그램에 '과제 현황'·'연관계정 맵' 버튼. 미니앱이 설정돼 있으면 텔레그램 안 팝업(로그인 없음),
+    아니면 Tailscale 주소(용용이 로그인)로."""
     chat = getattr(_local, "telegram", None)
+    reply = getattr(_local, "telegram_reply", None)
+    app = miniapp.app_url()
+    if chat and app:
+        if getattr(_local, "telegram_group", False):  # 단체방: BotFather 에 등록한 미니앱 링크
+            return telegram_bot.send_buttons(chat, text, [("📊 과제 진행 현황", miniapp.group_link("pm")),
+                                                          ("🕸️ 연관계정 맵", miniapp.group_link("map"))], reply)
+        base = app.rsplit("/", 1)[0]
+        return telegram_bot.send_buttons(chat, text, [("📊 과제 진행 현황", f"{base}/pm.html", "app"),
+                                                      ("🕸️ 연관계정 맵", f"{base}/assoc.html", "app")], reply)
     url = ts_url()
     if not url:
         return speak("밖에서 여는 주소(Tailscale)를 찾지 못했어요. 맥미니에서 Tailscale 이 켜져 있는지 확인해 주세요.")
     if not chat:
         return speak(f"과제 현황: {url}/pm.html\n연관계정 맵: {url}/assoc.html")
-    telegram_bot.send_buttons(chat, text + "\n(폰에 Tailscale 이 켜져 있어야 하고, 처음엔 용용이 로그인이 필요해요)",
-                              [("📊 과제 진행 현황", f"{url}/pm.html"), ("🕸️ 연관계정 맵", f"{url}/assoc.html")],
-                              getattr(_local, "telegram_reply", None))
+    telegram_bot.send_buttons(chat, text + "\n(맥미니에서 python3 miniapp.py setup 을 한 번 하면 로그인 없이 텔레그램 안에서 열려요)",
+                              [("📊 과제 진행 현황", f"{url}/pm.html"), ("🕸️ 연관계정 맵", f"{url}/assoc.html")], reply)
 
 
 def _pm_route(fn):
@@ -2371,6 +2381,8 @@ def main():
     if telegram_bot.token():
         threading.Thread(target=telegram_bot.poll, args=(telegram_message, log), daemon=True).start()
         log("텔레그램: 대답 켜짐 (등록한 사람만)")
+        if miniapp.start():
+            log("텔레그램 현황보기(미니앱): " + (miniapp.app_url() or "아직 설정 전 — python3 miniapp.py setup"))
         try:  # 텔레그램 입력칸 옆 메뉴(/)에 페이지 버튼 명령 등록
             telegram_bot.api("setMyCommands", timeout=10, commands=[
                 {"command": "pm", "description": "과제 진행 현황 · 연관계정 맵 페이지 열기"},

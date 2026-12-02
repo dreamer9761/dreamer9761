@@ -58,11 +58,13 @@
   <div class="list" id="list"></div>
 </main>
 <dialog id="dlg"><div class="in" id="dlgIn"></div></dialog>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="tg.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const post = (path, data) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Yongyong": "1" },
-  body: JSON.stringify(data || {}) }).then((r) => { if (r.status === 401 || r.status === 403) throw new Error("login"); return r.json(); });
+const post = (path, data) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Yongyong": "1", ...TG.headers() },
+  body: JSON.stringify(data || {}) }).then((r) => { if (TG.on && (r.status === 401 || r.status === 403)) throw new Error("tg" + r.status); if (r.status === 401 || r.status === 403) throw new Error("login"); return r.json(); });
 let D = null, view = { card: "active", group: "", q: "" };
 
 function cls(c) {
@@ -119,7 +121,7 @@ post("/pm/data").then((d) => {
   if (!d.ok) throw new Error(d.error || "fail");
   D = d; $("gen").textContent = `${d.generated} 기준${d.backup_only ? " · 백업 데이터" : ""}`; render();
 }).catch((e) => {
-  $("list").innerHTML = e.message === "login" ? `<div class="login">용용이 로그인이 필요해요.<br><br><a href="/">로그인하기</a> → 로그인 후 이 페이지를 다시 열어 주세요.</div>`
+  $("list").innerHTML = e.message.startsWith("tg") ? `<div class="login">${TG.message(+e.message.slice(2))}</div>` : e.message === "login" ? `<div class="login">용용이 로그인이 필요해요.<br><br><a href="/">로그인하기</a> → 로그인 후 이 페이지를 다시 열어 주세요.</div>`
     : `<div class="empty">불러오지 못했어요: ${esc(e.message)}<br>맥미니에서 'PM AI 연결해 줘' 를 먼저 해 주세요.</div>`;
 });
 </script>

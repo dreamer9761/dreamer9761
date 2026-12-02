@@ -39,11 +39,13 @@
   <div id="shared"></div>
   <div class="grid" id="grid"></div>
 </main>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="tg.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const post = (path) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Yongyong": "1" }, body: "{}" })
-  .then((r) => { if (r.status === 401 || r.status === 403) throw new Error("login"); return r.json(); });
+const post = (path) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Yongyong": "1", ...TG.headers() }, body: "{}" })
+  .then((r) => { if (TG.on && (r.status === 401 || r.status === 403)) throw new Error("tg" + r.status); if (r.status === 401 || r.status === 403) throw new Error("login"); return r.json(); });
 let D = null;
 const color = (a) => a.resolved ? "var(--green)" : (a.stype || a.reasons || a.mail_status ? "var(--red)" : "var(--gray)");
 
@@ -74,7 +76,7 @@ post("/assoc/data").then((d) => {
   if (!d.ok) throw new Error(d.error || "fail");
   D = d; $("gen").textContent = `${d.generated} 기준 · 회원 ${d.clusters.length}명 · 계정 ${d.accounts}개${d.backup ? " · 백업(" + d.source + ")" : ""}`; render();
 }).catch((e) => {
-  $("grid").innerHTML = e.message === "login" ? `<div class="login">용용이 로그인이 필요해요.<br><br><a href="/">로그인하기</a> → 로그인 후 이 페이지를 다시 열어 주세요.</div>`
+  $("grid").innerHTML = e.message.startsWith("tg") ? `<div class="login">${TG.message(+e.message.slice(2))}</div>` : e.message === "login" ? `<div class="login">용용이 로그인이 필요해요.<br><br><a href="/">로그인하기</a> → 로그인 후 이 페이지를 다시 열어 주세요.</div>`
     : `<div class="empty">불러오지 못했어요: ${esc(e.message)}<br>맥미니에서 'PM AI 연결해 줘' 를 먼저 해 주세요.</div>`;
 });
 </script>
