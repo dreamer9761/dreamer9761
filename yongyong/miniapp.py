@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """텔레그램 미니앱 '현황보기': 텔레그램 안에서 과제 현황·연관계정 맵을 팝업으로 연다 (용용이 로그인 없이).
-- 용용이 본체(8765)와 따로 도는 작은 서버(8766). 이 두 페이지와 그 데이터만 내보낸다.
+- 용용이 본체(8765)와 따로 도는 작은 서버(18766). 이 두 페이지와 그 데이터만 내보낸다.
 - 누가 열었는지는 텔레그램이 서명해 준 정보(initData)를 봇 토큰으로 확인한다.
   용용이에 등록한 사람이거나, 등록한 단체방(스마트로보코리아)의 구성원만 데이터를 받는다.
 - 밖(휴대폰 텔레그램)에서 열 수 있게 Tailscale Funnel 로 이 서버만 https://<맥미니>.ts.net:8443 에 연다.
@@ -22,7 +22,7 @@ import telegram_bot
 
 HERE = Path(__file__).resolve().parent
 FACE_DIR = HERE / "face"
-PORT = 8766
+PORT = 18766  # 8766 은 맥미니의 다른 프로그램(예전 비서)이 쓰고 있어서 피함
 PUBLIC_PORT = 8443
 FILES = {"pm.html": "text/html", "assoc.html": "text/html", "tg.js": "text/javascript", "icon.png": "image/png"}
 MAX_AGE = 24 * 3600
@@ -89,6 +89,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         name = self.path.split("?")[0].lstrip("/") or "pm.html"
+        if name == "ping":  # 이 서버가 맞는지 확인용
+            return self._send(200, b'{"miniapp": true}')
         if name not in FILES:
             return self._send(404, b"{}")
         self._send(200, (FACE_DIR / name).read_bytes(), FILES[name])
@@ -148,8 +150,17 @@ def url():
     return f"https://{name}:{PUBLIC_PORT}/pm.html" if name else ""
 
 
+def alive():
+    """이 포트에서 돌고 있는 게 용용이 미니앱 서버인지."""
+    import urllib.request
+    try:
+        return b"miniapp" in urllib.request.urlopen(f"http://127.0.0.1:{PORT}/ping", timeout=3).read()
+    except Exception:
+        return False
+
+
 def open_funnel():
-    """이 서버(8766)만 인터넷에서 열기. 처음엔 Tailscale 관리 화면에서 Funnel 허용이 필요할 수 있다."""
+    """이 서버(18766)만 인터넷에서 열기. 처음엔 Tailscale 관리 화면에서 Funnel 허용이 필요할 수 있다."""
     ts = _ts()
     if not ts:
         return False, "Tailscale 이 설치돼 있지 않아요."
@@ -187,6 +198,9 @@ def group_link(param="pm"):
 
 def setup():
     start()
+    if not alive():
+        print(f"❌ {PORT}번 자리를 다른 프로그램이 쓰고 있어요: lsof -iTCP:{PORT} -sTCP:LISTEN 결과를 보여 주세요.")
+        return
     ok, msg = open_funnel()
     if not ok:
         print("❌ 인터넷 주소를 열지 못했어요:\n" + msg)

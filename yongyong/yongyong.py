@@ -2383,6 +2383,8 @@ def main():
         log("텔레그램: 대답 켜짐 (등록한 사람만)")
         if miniapp.start():
             log("텔레그램 현황보기(미니앱): " + (miniapp.app_url() or "아직 설정 전 — python3 miniapp.py setup"))
+        elif not miniapp.alive():
+            log(f"⚠️ 텔레그램 현황보기: {miniapp.PORT}번 자리를 다른 프로그램이 쓰고 있어서 켜지 못했어요.")
         try:  # 텔레그램 입력칸 옆 메뉴(/)에 페이지 버튼 명령 등록
             telegram_bot.api("setMyCommands", timeout=10, commands=[
                 {"command": "pm", "description": "과제 진행 현황 · 연관계정 맵 페이지 열기"},
