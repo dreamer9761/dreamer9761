@@ -26,6 +26,7 @@ import telegram_bot
 import cases
 import archive
 import mailsend
+import pm
 import youtube
 import news
 import mlx_whisper
@@ -902,10 +903,41 @@ def send_case_draft(command):
 PROJECT_RE = re.compile(r"프로젝트.{0,6}(현황|상황|진행)|(제휴|상담\s*고객).{0,6}(현황|상황|목록)")
 
 
+PM_SETUP_RE = re.compile(r"(PM|피엠)\s*(AI|에이아이)?.{0,12}(연결|가져와|통합|찾아)", re.I)
+PM_STATUS_RE = re.compile(r"(PM|피엠)\s*(AI|에이아이)?.{0,8}(현황|과제|진행)|과제.{0,6}(진행\s*)?현황", re.I)
+
+
+def connect_pm(command=""):
+    """PM AI(srpm)의 진행현황 DB 를 찾아 연결. srpm 이 안 붙어 있으면 NAS 에서 연결 창을 띄운다."""
+    root = Path("/Volumes/srpm")
+    if not root.is_dir():
+        host = MODE.get("nas") or "121.158.16.91"
+        subprocess.run(["open", f"smb://{host}/srpm"], check=False)
+        speak("NAS 의 srpm 폴더를 연결하고 있어요. 로그인 창이 뜨면 아이디와 비밀번호를 넣어 주세요.")
+        for _ in range(60):
+            time.sleep(2)
+            if root.is_dir():
+                break
+        else:
+            return speak("srpm 폴더가 아직 연결되지 않았어요. Finder 에서 연결한 뒤 다시 말씀해 주세요.")
+    p = subprocess.run([sys.executable, str(HERE / "pm.py"), "setup", str(root)], capture_output=True, text=True, timeout=600)
+    if "✅" not in p.stdout:
+        log(p.stdout[-1500:] + p.stderr[-500:])
+        return speak("srpm 에서 과제 진행현황 표를 찾지 못했어요. 터미널에서 python3 pm.py schema 결과를 보여 주시면 맞춰 드릴게요.")
+    try:
+        summary = pm.status()
+    except SystemExit as e:
+        summary = str(e)
+    speak("PM AI 과제 데이터를 연결했어요. 앞으로 '프로젝트 현황'에 함께 나와요.\n" + summary)
+
+
 def project_status():
     data = cases.load()["cases"]
     if not data:
-        return "아직 제휴 상담 고객이 없어요."
+        try:
+            return "아직 제휴 상담 고객이 없어요." + ("\n\n" + pm.status() if pm.conf().get("db") else "")
+        except (SystemExit, Exception) as e:
+            return f"아직 제휴 상담 고객이 없어요. (PM AI 과제를 읽지 못했어요: {e})"
     by = {}
     for c in data.values():
         by[c["status"]] = by.get(c["status"], 0) + 1
@@ -925,6 +957,11 @@ def project_status():
     if due:
         lines.append("⏳ 6개월 보장 임박/경과: " + ", ".join(f"{cid} {c['name']}({left}일)" for left, cid, c in due))
     lines.append("\n진행 중 고객\n" + cases.listing("진행"))
+    if pm.conf().get("db"):  # PM AI 과제도 함께
+        try:
+            lines.append("\n" + pm.status())
+        except (SystemExit, Exception) as e:
+            lines.append(f"\n(PM AI 과제를 읽지 못했어요: {e} — NAS srpm 연결을 확인해 주세요)")
     return "\n".join(lines)
 
 
@@ -1101,7 +1138,7 @@ def system_prompt():
     ev = evidence_dir()
     persona = (PERSONA.replace("{EVIDENCE}", ev or "(아직 없음 — 대표님께 '증빙 폴더 설정해 줘' 라고 해 달라고 안내)")
                .replace("{WEATHER}", str(HERE / "weather.py")).replace("{NEWS}", str(HERE / "news.py"))
-               .replace("{KMONG}", str(HERE / "kmong.py")).replace("{KMONG_REPORT}", str(REPORTS["크몽"][1])).replace("{SALES}", str(DATA / "sales.md")).replace("{GENIE}", str(HERE / "genie.py")).replace("{HUB}", str(HERE / "hub.py")).replace("{DOCREAD}", str(HERE / "docread.py")).replace("{EVIDENCE_INDEX}", str(EVIDENCE_INDEX_MD)).replace("{MAILINDEX}", str(HERE / "mailindex.py")).replace("{PY}", sys.executable).replace("{LEAVE}", str(HERE / "leave.py")).replace("{CASES}", str(HERE / "cases.py")).replace("{CONTRACT}", str(HERE / "contract.py")).replace("{ARCHIVE}", str(HERE / "archive.py")).replace("{PLAYBOOK}", str(PLAYBOOK_MD))
+               .replace("{KMONG}", str(HERE / "kmong.py")).replace("{KMONG_REPORT}", str(REPORTS["크몽"][1])).replace("{SALES}", str(DATA / "sales.md")).replace("{GENIE}", str(HERE / "genie.py")).replace("{HUB}", str(HERE / "hub.py")).replace("{DOCREAD}", str(HERE / "docread.py")).replace("{EVIDENCE_INDEX}", str(EVIDENCE_INDEX_MD)).replace("{MAILINDEX}", str(HERE / "mailindex.py")).replace("{PY}", sys.executable).replace("{LEAVE}", str(HERE / "leave.py")).replace("{CASES}", str(HERE / "cases.py")).replace("{CONTRACT}", str(HERE / "contract.py")).replace("{ARCHIVE}", str(HERE / "archive.py")).replace("{PLAYBOOK}", str(PLAYBOOK_MD)).replace("{PM}", str(HERE / "pm.py"))
                .replace("{DRAFT}", str(DRAFT)).replace("{BLOG_DIR}", str(BLOG_DIR)).replace("{TEMPLATES}", str(DATA / "kmong_templates.md"))
                .replace("{TODAY}", time.strftime("%Y-%m-%d (%a)")))
     return f"{persona}\n\n기억 (파일: {MEMO})\n{memo}\n"
@@ -1812,6 +1849,14 @@ def _handle_command(command, attachments=""):
     if LEARN_RE.search(command):
         threading.Thread(target=build_playbook, daemon=True).start()
         return
+    if PM_SETUP_RE.search(command):
+        threading.Thread(target=connect_pm, args=(command,), daemon=True).start()
+        return
+    if PM_STATUS_RE.search(command) and not PROJECT_RE.search(command):
+        try:
+            return speak(pm.status())
+        except SystemExit as e:
+            return speak(f"{e} 맥미니 앞에서 'PM AI 연결해 줘' 라고 해 주세요.")
     if PROJECT_RE.search(command):
         return speak(project_status())
     if "크몽" not in command and (CASE_ID_RE.search(command) and SEND_RE.search(command)
