@@ -934,6 +934,9 @@ def connect_pm(command=""):
 PAGES_RE = re.compile(r"^/(pm|map|pages)(@\w+)?$|현황\s*(페이지|버튼|판\s*링크)|연관\s*계정\s*맵|과제\s*현황\s*(페이지|버튼)", re.I)
 
 
+ASSOC_RE = re.compile(r"연관\s*계정.{0,8}(현황|목록|표|상태|알려|보여|있)|회원별.{0,6}(계정|연관)")
+
+
 def ts_url():
     """밖에서 용용이 화면을 여는 주소 (Tailscale). 한 번 찾으면 기억."""
     if MODE.get("ts_url"):
@@ -1893,6 +1896,14 @@ def _handle_command(command, attachments=""):
     if PM_SETUP_RE.search(command):
         threading.Thread(target=connect_pm, args=(command,), daemon=True).start()
         return
+    if ASSOC_RE.search(command) and not PAGES_RE.search(command.strip()):
+        m = re.search(r"([^\s,]+?)\s*(?:님|회원)?\s*(?:의|이|가)?\s*연관", command)
+        who = m.group(1) if m and m.group(1) not in ("회원별", "회원", "전체", "비서야", "용용아") else ""
+        try:
+            speak(pm.assoc_text(who))
+        except SystemExit as e:
+            return speak(f"{e} 맥미니 앞에서 'PM AI 연결해 줘' 라고 해 주세요.")
+        return send_pages("지도로 보려면 버튼을 눌러 보세요.") if getattr(_local, "telegram", None) else None
     if PAGES_RE.search(command.strip()):
         return send_pages()
     if PM_STATUS_RE.search(command) and not PROJECT_RE.search(command):

@@ -35,7 +35,7 @@
 </header>
 <main>
   <div class="bar"><input id="q" placeholder="닉네임·회사·계정번호·대표자 검색">
-    <span class="legend"><i style="background:var(--green)"></i>정상화<i style="background:var(--red)"></i>정지<i style="background:var(--gray)"></i>정보 없음</span></div>
+    <span class="legend"><i style="background:var(--green)"></i>정상화<i style="background:var(--red)"></i>정지<i style="background:var(--gray)"></i>정보 없음 · 실선=본인 계정, 점선=연관 계정</span></div>
   <div id="shared"></div>
   <div class="grid" id="grid"></div>
 </main>
@@ -45,13 +45,13 @@ const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const post = (path) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Yongyong": "1" }, body: "{}" })
   .then((r) => { if (r.status === 401 || r.status === 403) throw new Error("login"); return r.json(); });
 let D = null;
-const color = (a) => a.resolved ? "var(--green)" : (a.stype || a.reasons ? "var(--red)" : "var(--gray)");
+const color = (a) => a.resolved ? "var(--green)" : (a.stype || a.reasons || a.mail_status ? "var(--red)" : "var(--gray)");
 
 function star(c) {  // 가운데 = 크몽 회원(닉네임), 둘레 = 연결된 판매 계정
   const n = c.accounts.length, W = 300, H = n > 6 ? 230 : 190, cx = W / 2, cy = H / 2, R = Math.min(cx, cy) - 34;
   const pts = c.accounts.map((a, i) => { const t = (i / n) * Math.PI * 2 - Math.PI / 2; return [cx + R * Math.cos(t), cy + R * Math.sin(t), a]; });
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(c.nick)} 연관 계정 ${n}개">
-    ${pts.map(([x, y, a]) => `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${a.assoc ? "#1f4fa8" : "#c8d0e0"}" stroke-width="${a.assoc ? 2 : 1}" ${a.assoc ? "" : 'stroke-dasharray="4 3"'}/>`).join("")}
+    ${pts.map(([x, y, a]) => `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${a.source === "본인" ? "#1f4fa8" : "#9aa3b8"}" stroke-width="${a.source === "본인" ? 2 : 1.4}" ${a.source === "본인" ? "" : 'stroke-dasharray="4 3"'}/>`).join("")}
     <circle cx="${cx}" cy="${cy}" r="24" fill="#1f4fa8"/><text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="10" fill="#fff">${esc(c.nick.slice(0, 6))}</text>
     ${pts.map(([x, y, a]) => `<g><title>${esc(a.acode)} ${esc(a.company)} ${esc(a.stype)}</title><circle cx="${x}" cy="${y}" r="11" fill="${color(a)}"/>
       <text x="${x}" y="${y + 24}" text-anchor="middle" font-size="9" fill="#1d2433">${esc((a.acode || a.company).slice(-8))}</text></g>`).join("")}
@@ -59,20 +59,20 @@ function star(c) {  // 가운데 = 크몽 회원(닉네임), 둘레 = 연결된 
 }
 function render(q = "") {
   q = q.toLowerCase();
-  const cls = D.clusters.filter((c) => !q || (c.nick + " " + c.accounts.map((a) => [a.acode, a.company, a.ceo, a.reason, a.stype].join(" ")).join(" ")).toLowerCase().includes(q));
+  const cls = D.clusters.filter((c) => !q || (c.nick + " " + Object.values(c.info || {}).join(" ") + " " + c.accounts.map((a) => [a.acode, a.company, a.ceo, a.reason, a.stype].join(" ")).join(" ")).toLowerCase().includes(q));
   $("shared").innerHTML = D.shared_ceo.length && !q ? `<div class="shared">⚠️ 같은 대표자가 여러 회원에 걸친 경우 ${D.shared_ceo.length}건: ` +
     D.shared_ceo.slice(0, 12).map((s) => `<b>${esc(s.ceo)}</b> (${s.nicks.map(esc).join(", ")})`).join(" · ") + "</div>" : "";
   $("grid").innerHTML = cls.slice(0, 200).map((c) => {
-    const bad = c.accounts.filter((a) => !a.resolved && (a.stype || a.reasons)).length, ok = c.accounts.filter((a) => a.resolved).length;
-    return `<div class="cl"><h3>${esc(c.nick)}</h3><div class="meta">계정 ${c.accounts.length}개 · <span class="ok">정상화 ${ok}</span> · <span class="bad">정지 ${bad}</span></div>
-      ${star(c)}<table>${c.accounts.map((a) => `<tr><td>${esc(a.acode)}</td><td>${esc(a.company)}<br><span class="meta">${esc(a.ceo)}</span></td>
-        <td class="${a.resolved ? "ok" : (a.stype || a.reasons) ? "bad" : ""}">${a.resolved ? "정상화 " + esc(a.rdate) : esc(a.stype || a.reasons || "-")}</td></tr>`).join("")}</table></div>`;
+    const bad = c.accounts.filter((a) => !a.resolved && (a.stype || a.reasons || a.mail_status)).length, ok = c.accounts.filter((a) => a.resolved).length;
+    return `<div class="cl"><h3>${esc(c.nick)}</h3><div class="meta">${c.info && (c.info.type || c.info.stage) ? esc([c.info.type, c.info.service, c.info.stage].filter(Boolean).join(" · ")) + "<br>" : ""}본인 ${c.accounts.filter((a) => a.source === "본인").length} · 연관 ${c.accounts.filter((a) => a.source !== "본인").length} · <span class="ok">정상화 ${ok}</span> · <span class="bad">정지 ${bad}</span></div>
+      ${star(c)}<table>${c.accounts.map((a) => `<tr><td>${esc(a.acode)}<br><span class="meta">${a.source === "본인" ? "본인" : "연관" + (a.reason ? " · " + esc(a.reason) : "")}</span></td><td>${esc(a.company)}<br><span class="meta">${esc(a.ceo)}</span></td>
+        <td class="${a.resolved ? "ok" : (a.stype || a.reasons || a.mail_status) ? "bad" : ""}">${a.resolved ? "정상화 " + esc(a.rdate) : esc(a.stype || a.reasons || a.mail_status || "-")}${!a.resolved && a.days ? `<br><span class="meta">${esc(a.days)}</span>` : ""}</td></tr>`).join("")}</table></div>`;
   }).join("") || `<div class="empty">해당하는 연관계정이 없어요.</div>`;
 }
 $("q").oninput = (e) => render(e.target.value.trim());
 post("/assoc/data").then((d) => {
   if (!d.ok) throw new Error(d.error || "fail");
-  D = d; $("gen").textContent = `${d.generated} 기준 · 회원 ${d.clusters.length}명`; render();
+  D = d; $("gen").textContent = `${d.generated} 기준 · 회원 ${d.clusters.length}명 · 계정 ${d.accounts}개${d.backup ? " · 백업(" + d.source + ")" : ""}`; render();
 }).catch((e) => {
   $("grid").innerHTML = e.message === "login" ? `<div class="login">용용이 로그인이 필요해요.<br><br><a href="/">로그인하기</a> → 로그인 후 이 페이지를 다시 열어 주세요.</div>`
     : `<div class="empty">불러오지 못했어요: ${esc(e.message)}<br>맥미니에서 'PM AI 연결해 줘' 를 먼저 해 주세요.</div>`;

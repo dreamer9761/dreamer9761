@@ -315,33 +315,111 @@ def page_case(cid):
     return {"ok": True, "fields": fields, "timeline": timeline, "mails": mails}
 
 
-def assoc_map():
-    """연관계정 맵: 크몽 회원(닉네임)마다 연결된 판매 계정들 + 계정 상태(정지 유형·정상화 여부). 같은 대표자로 이어진 회원도 표시."""
+def _assoc_db():
+    """회원·계정 표가 있는 DB: 연결된 DB 에 없으면 srpm 안에서 가장 최근 것."""
     c = conf()
     if not c.get("db"):
         sys.exit("PM AI 데이터베이스가 아직 연결되지 않았어요 (python3 pm.py setup).")
-    con = snapshot(c["db"])
-    names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "assoc_links" not in names:
-        return {"ok": False, "error": "연관계정 표(assoc_links)가 없어요."}
+    cands = [Path(c["db"])] + [d for d in find_dbs(c.get("root", DEFAULT_ROOT)) if str(d) != c["db"]]
+    for db in cands:
+        try:
+            con = snapshot(db)
+            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if {"accounts", "assoc_links"} & names and any(
+                    con.execute(f'SELECT 1 FROM "{t}" LIMIT 1').fetchone() for t in ("accounts", "assoc_links") if t in names):
+                return con, names, db
+        except (sqlite3.Error, OSError):
+            continue
+    return None, set(), None
+
+
+def _yes(v):
+    return bool(v) and str(v).strip().upper() not in ("0", "N", "FALSE", "NO", "")
+
+
+def assoc_map():
+    """회원별 연관계정 현황: 크몽 회원(닉네임)마다 본인 계정(accounts) + 연관 계정(assoc_links),
+    계정별 정지 유형·정상화 여부(account_meta, account_mail_status). 같은 대표자로 이어진 회원도 표시."""
+    con, names, db = _assoc_db()
+    if not con:
+        return {"ok": False, "error": "회원별 계정 표(accounts·assoc_links)를 찾지 못했어요."}
+    cols = lambda t: {r[1] for r in con.execute(f'PRAGMA table_info("{t}")')}  # noqa: E731
     meta = {}
     if "account_meta" in names:
         for acode, stype, reasons, resolved, rdate in con.execute(
                 "SELECT acode, suspension_type, suspension_reasons, resolved, resolved_date FROM account_meta"):
-            meta[acode] = {"stype": stype or "", "reasons": reasons or "", "resolved": bool(resolved) and str(resolved) not in ("0", "N", "false"),
-                           "rdate": rdate or ""}
-    clusters, ceo_to = {}, {}
-    for acode, nick, company, ceo, reason, is_assoc, source in con.execute(
-            "SELECT acode, member_nick, company, ceo, reason, is_assoc, source FROM assoc_links"):
+            meta[str(acode)] = {"stype": stype or "", "reasons": reasons or "", "resolved": _yes(resolved), "rdate": rdate or ""}
+    if "account_mail_status" in names and {"status", "susp_date", "rel_date", "days_label"} <= cols("account_mail_status"):
+        for acode, st, sd, rd, dl in con.execute("SELECT acode, status, susp_date, rel_date, days_label FROM account_mail_status"):
+            m = meta.setdefault(str(acode), {"stype": "", "reasons": "", "resolved": False, "rdate": ""})
+            m.update(mail_status=st or "", susp_date=sd or "", days=dl or "")
+            if rd and not m["resolved"] and re.search(r"해제|정상|복구|완료", str(st or "")):
+                m.update(resolved=True, rdate=rd)
+    info = {}
+    if "members" in names and {"nickname"} <= cols("members"):
+        mc = cols("members")
+        sel = ", ".join(c if c in mc else "''" for c in ("nickname", "customer_type", "service", "progress_stage"))
+        for nick, ctype, service, stage in con.execute(f"SELECT {sel} FROM members"):
+            if nick:
+                info[nick] = {"type": ctype or "", "service": service or "", "stage": stage or ""}
+    clusters, ceo_to, seen = {}, {}, set()
+
+    def add(acode, nick, company, ceo, reason, assoc, source):
+        acode = str(acode or "")
         key = nick or f"(닉네임 없음) {company or acode}"
-        acc = {"acode": acode or "", "company": company or "", "ceo": ceo or "", "reason": reason or "",
-               "assoc": bool(is_assoc) and str(is_assoc) not in ("0", "N", "false"), "source": source or "", **meta.get(acode, {})}
-        clusters.setdefault(key, []).append(acc)
+        if (key, acode or company) in seen:
+            return
+        seen.add((key, acode or company))
+        clusters.setdefault(key, []).append({"acode": acode, "company": company or "", "ceo": ceo or "", "reason": reason or "",
+                                             "assoc": assoc, "source": source or "", **meta.get(acode, {})})
         if ceo:
             ceo_to.setdefault(ceo, set()).add(key)
-    shared = [{"ceo": ceo, "nicks": sorted(n)} for ceo, n in ceo_to.items() if len(n) > 1]  # 같은 대표자가 여러 회원에 걸친 경우
-    out = [{"nick": k, "accounts": v} for k, v in sorted(clusters.items(), key=lambda kv: -len(kv[1]))]
-    return {"ok": True, "generated": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "clusters": out, "shared_ceo": shared}
+
+    if "accounts" in names:  # 회원 본인 계정
+        for acode, nick, company, ceo, reason in con.execute(
+                "SELECT account_id, member_nick, company, ceo, reason FROM accounts"):
+            add(acode, nick, company, ceo, reason, False, "본인")
+    if "assoc_links" in names:  # 연관 계정
+        for acode, nick, company, ceo, reason, is_assoc, source in con.execute(
+                "SELECT acode, member_nick, company, ceo, reason, is_assoc, source FROM assoc_links"):
+            add(acode, nick, company, ceo, reason, _yes(is_assoc), source or "연관")
+    shared = [{"ceo": ceo, "nicks": sorted(n)} for ceo, n in ceo_to.items() if len(n) > 1]
+    out = [{"nick": k, "info": info.get(k, {}), "accounts": v}
+           for k, v in sorted(clusters.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
+    return {"ok": True, "generated": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "source": Path(db).name,
+            "backup": "backup" in Path(db).name.lower(), "clusters": out, "shared_ceo": shared,
+            "accounts": sum(len(v) for v in clusters.values())}
+
+
+def assoc_text(q=""):
+    """텔레그램용 글 요약: q 가 회원 닉네임·회사·계정번호·대표자면 그 회원만, 없으면 전체 요약."""
+    d = assoc_map()
+    if not d.get("ok"):
+        return d.get("error", "연관계정 표를 읽지 못했어요.")
+    bad = lambda a: not a.get("resolved") and (a.get("stype") or a.get("reasons") or a.get("mail_status"))  # noqa: E731
+    q = (q or "").strip().lower()
+    hit = [c for c in d["clusters"] if q and q in (c["nick"] + " " + " ".join(
+        f'{a["acode"]} {a["company"]} {a["ceo"]}' for a in c["accounts"])).lower()]
+    if hit:
+        out = []
+        for c in hit[:5]:
+            out.append(f'👤 {c["nick"]} (계정 {len(c["accounts"])}개)')
+            for a in c["accounts"]:
+                st = f'정상화 {a.get("rdate", "")}' if a.get("resolved") else (a.get("stype") or a.get("reasons") or a.get("mail_status") or "-")
+                out.append(f'  · {"본인" if a["source"] == "본인" else "연관"} {a["acode"]} {a["company"]} — {st} {a.get("days", "") if bad(a) else ""}'.rstrip())
+        return "\n".join(out)
+    total = d["accounts"]
+    nbad = sum(1 for c in d["clusters"] for a in c["accounts"] if bad(a))
+    nok = sum(1 for c in d["clusters"] for a in c["accounts"] if a.get("resolved"))
+    top = [f'{c["nick"]} {len(c["accounts"])}개(정지 {sum(1 for a in c["accounts"] if bad(a))})' for c in d["clusters"][:8]]
+    lines = [f'🕸️ 회원별 연관계정 현황 ({d["generated"]} 기준{" · 백업" if d["backup"] else ""})',
+             f'회원 {len(d["clusters"])}명 · 계정 {total}개 · 정상화 {nok} · 정지 {nbad}',
+             "계정 많은 회원: " + ", ".join(top)]
+    if d["shared_ceo"]:
+        lines.append("⚠️ 같은 대표자가 여러 회원에 걸친 경우: " + ", ".join(f'{x["ceo"]}({"/".join(x["nicks"])})' for x in d["shared_ceo"][:6]))
+    if q:
+        lines.insert(0, f"'{q}' 에 해당하는 회원은 찾지 못했어요.")
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":
