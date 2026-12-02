@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>과제 현황 · 스마트로보코리아</title>
+<link rel="icon" href="icon.png">
+<style>
+  :root { --blue:#1f4fa8; --sky:#e8eef9; --ink:#1d2433; --muted:#66708a; --line:#dfe5f1; --bg:#f6f8fc; --red:#c01f2f; --amber:#b7791f; --green:#1f9e6c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:#fff; border-bottom:1px solid var(--line); padding:12px 16px; }
+  header h1 { margin:0; font-size:18px; color:var(--blue); }
+  header small { color:var(--muted); }
+  nav a { margin-right:12px; font-size:13px; color:var(--blue); }
+  main { max-width:1000px; margin:0 auto; padding:14px 16px 40px; }
+  .cards { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:12px; cursor:pointer; }
+  .card b { display:block; font-size:24px; }
+  .card span { color:var(--muted); font-size:13px; }
+  .card.on { outline:2px solid var(--blue); }
+  .warn { color:var(--red); } .soon { color:var(--amber); }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0 8px; }
+  .bar input { flex:1; min-width:180px; padding:9px 12px; border:1.5px solid var(--line); border-radius:10px; font:inherit; }
+  .chip { border:1.5px solid var(--line); background:#fff; border-radius:999px; padding:5px 11px; font:inherit; font-size:13px; cursor:pointer; }
+  .chip.on { background:var(--blue); border-color:var(--blue); color:#fff; }
+  .list { display:grid; gap:8px; }
+  .row { background:#fff; border:1px solid var(--line); border-radius:12px; padding:10px 12px; cursor:pointer; }
+  .row .top { display:flex; justify-content:space-between; gap:8px; }
+  .row .co { font-weight:700; }
+  .row .meta { color:var(--muted); font-size:13px; }
+  .tag { display:inline-block; font-size:12px; border-radius:6px; padding:1px 7px; background:var(--sky); color:var(--blue); margin-right:4px; }
+  .tag.us { background:#fde8e8; color:var(--red); } .tag.done { background:#e6f6ef; color:var(--green); }
+  .note { margin-top:4px; font-size:14px; }
+  .empty { color:var(--muted); text-align:center; padding:30px; }
+  dialog { width:min(720px,94vw); border:0; border-radius:16px; padding:0; }
+  dialog .in { padding:16px 18px 20px; max-height:80vh; overflow:auto; }
+  dialog h2 { margin:0 0 6px; font-size:18px; }
+  dialog table { width:100%; border-collapse:collapse; font-size:13px; margin:8px 0; }
+  dialog td { border-bottom:1px solid var(--line); padding:5px 4px; vertical-align:top; }
+  dialog td:first-child { color:var(--muted); width:34%; }
+  .tl { border-left:3px solid var(--sky); padding-left:10px; margin:8px 0; }
+  .tl div { margin:6px 0; font-size:14px; } .tl em { color:var(--muted); font-style:normal; font-size:12px; }
+  .x { float:right; border:0; background:var(--sky); border-radius:8px; padding:4px 10px; cursor:pointer; }
+  .login { background:#fff; border:1px solid var(--line); border-radius:14px; padding:20px; text-align:center; }
+  @media (max-width:640px){ .cards{grid-template-columns:repeat(2,1fr);} }
+</style>
+</head>
+<body>
+<header>
+  <h1>🗂️ 과제 진행 현황 <small id="gen"></small></h1>
+  <nav><a href="pm.html">과제 현황</a><a href="assoc.html">연관계정 맵</a><a href="/">용용이</a></nav>
+</header>
+<main>
+  <div class="cards" id="cards"></div>
+  <div class="bar"><input id="q" placeholder="고객사·유형·단계·할 일 검색"></div>
+  <div class="bar" id="groups"></div>
+  <div class="list" id="list"></div>
+</main>
+<dialog id="dlg"><div class="in" id="dlgIn"></div></dialog>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const post = (path, data) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Yongyong": "1" },
+  body: JSON.stringify(data || {}) }).then((r) => { if (r.status === 401 || r.status === 403) throw new Error("login"); return r.json(); });
+let D = null, view = { card: "active", group: "", q: "" };
+
+function cls(c) {
+  if (c.done) return "done";
+  if (c.due && c.due < D.today) return "late";
+  const soon = new Date(D.today); soon.setDate(soon.getDate() + 7);
+  if (c.due && c.due <= soon.toISOString().slice(0, 10)) return "soon";
+  return "";
+}
+function render() {
+  const active = D.cases.filter((c) => !c.done);
+  const counts = { active: active.length, us: active.filter((c) => /우리|당사|내부/.test(c.waiting)).length,
+    late: active.filter((c) => cls(c) === "late").length, soon: active.filter((c) => cls(c) === "soon").length };
+  const names = { active: "진행 중", us: "우리 차례", late: "날짜 지남", soon: "이번 주" };
+  $("cards").innerHTML = Object.keys(names).map((k) => `<div class="card ${view.card === k ? "on" : ""}" data-k="${k}">
+    <b class="${k === "late" ? "warn" : k === "soon" ? "soon" : ""}">${counts[k]}</b><span>${names[k]}</span></div>`).join("");
+  document.querySelectorAll(".card").forEach((e) => e.onclick = () => { view.card = e.dataset.k; render(); });
+  const groups = {};
+  active.forEach((c) => groups[c.group || c.stage || "기타"] = (groups[c.group || c.stage || "기타"] || 0) + 1);
+  $("groups").innerHTML = `<button class="chip ${view.group ? "" : "on"}" data-g="">전체 단계</button>` +
+    Object.entries(groups).sort((a, b) => b[1] - a[1]).map(([g, n]) => `<button class="chip ${view.group === g ? "on" : ""}" data-g="${esc(g)}">${esc(g)} ${n}</button>`).join("");
+  document.querySelectorAll(".chip").forEach((e) => e.onclick = () => { view.group = e.dataset.g; render(); });
+  const q = view.q.toLowerCase();
+  let rows = view.card === "active" ? active : active.filter((c) => view.card === "us" ? /우리|당사|내부/.test(c.waiting) : cls(c) === view.card);
+  if (view.group) rows = rows.filter((c) => (c.group || c.stage || "기타") === view.group);
+  if (q) rows = D.cases.filter((c) => [c.company, c.type, c.stage, c.next, c.status, c.id].join(" ").toLowerCase().includes(q));
+  rows.sort((a, b) => (a.due || "9999") < (b.due || "9999") ? -1 : 1);
+  $("list").innerHTML = rows.slice(0, 300).map((c) => `<div class="row" data-id="${esc(c.id)}">
+    <div class="top"><span class="co">#${esc(c.id)} ${esc(c.company)}</span>
+      <span class="meta ${cls(c) === "late" ? "warn" : cls(c) === "soon" ? "soon" : ""}">${esc(c.due || "")}</span></div>
+    <div class="meta"><span class="tag ${c.done ? "done" : ""}">${esc(c.stage || c.status)}</span>
+      ${c.waiting ? `<span class="tag ${/우리|당사|내부/.test(c.waiting) ? "us" : ""}">${esc(c.waiting)} 차례</span>` : ""}${esc(c.type)}</div>
+    ${c.next ? `<div class="note">→ ${esc(c.next)}</div>` : ""}</div>`).join("") || `<div class="empty">해당하는 과제가 없어요.</div>`;
+  document.querySelectorAll(".row").forEach((e) => e.onclick = () => openCase(e.dataset.id));
+}
+const LABEL = { id: "번호", seller_id: "판매자 ID", company_name: "고객사", report_type: "유형", status: "상태", received_at: "접수일",
+  next_action: "다음 할 일", next_action_date: "다음 할 일 날짜", payment_confirmed: "입금 확인", notes: "메모", created_at: "만든 날",
+  updated_at: "최근 수정", ai_stage: "단계", ai_next_action: "AI 추천 다음 할 일", ai_waiting_on: "누구 차례", ai_stage_group: "단계 묶음",
+  ai_round_no: "소명 차수" };
+const HIDE = ["ai_summary", "stage_locked", "created_at"];
+async function openCase(id) {
+  $("dlgIn").innerHTML = "불러오는 중…"; $("dlg").showModal();
+  const r = await post("/pm/case", { id });
+  if (!r.ok) { $("dlgIn").textContent = "과제를 찾지 못했어요."; return; }
+  const f = r.fields;
+  $("dlgIn").innerHTML = `<button class="x" onclick="dlg.close()">닫기</button><h2>#${esc(id)} ${esc(f.company_name || "")}</h2>
+    <div class="meta">${esc(f.report_type || "")} · 메일 ${r.mails}통</div>
+    ${f.ai_summary ? `<p>${esc(f.ai_summary)}</p>` : ""}
+    <h3>진행 기록</h3><div class="tl">${r.timeline.map((t) => `<div><em>${esc(t.date)} · ${esc(t.stage)}</em><br>${esc(t.content)}${t.result ? ` <b>→ ${esc(t.result)}</b>` : ""}</div>`).join("") || "기록이 없어요."}</div>
+    <h3>과제 정보</h3><table>${Object.entries(f).filter(([k]) => !HIDE.includes(k)).map(([k, v]) => `<tr><td>${esc(LABEL[k] || k)}</td><td>${esc(v)}</td></tr>`).join("")}</table>`;
+}
+$("q").oninput = (e) => { view.q = e.target.value.trim(); render(); };
+post("/pm/data").then((d) => {
+  if (!d.ok) throw new Error(d.error || "fail");
+  D = d; $("gen").textContent = `${d.generated} 기준${d.backup_only ? " · 백업 데이터" : ""}`; render();
+}).catch((e) => {
+  $("list").innerHTML = e.message === "login" ? `<div class="login">용용이 로그인이 필요해요.<br><br><a href="/">로그인하기</a> → 로그인 후 이 페이지를 다시 열어 주세요.</div>`
+    : `<div class="empty">불러오지 못했어요: ${esc(e.message)}<br>맥미니에서 'PM AI 연결해 줘' 를 먼저 해 주세요.</div>`;
+});
+</script>
+</body>
+</html>

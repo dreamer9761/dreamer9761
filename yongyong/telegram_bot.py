@@ -102,6 +102,19 @@ def send(chat_id, text, reply_to=None):
             print(f"(텔레그램 보내기 실패) {e}", flush=True)
 
 
+def send_buttons(chat_id, text, buttons, reply_to=None):
+    """링크 버튼이 달린 메시지. buttons = [(글자, 주소), ...] → 한 줄에 하나씩."""
+    params = {"chat_id": chat_id, "text": str(text).strip()[:MAX_LEN] or "…",
+              "reply_markup": {"inline_keyboard": [[{"text": t, "url": u}] for t, u in buttons]}}
+    if reply_to:
+        params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+    try:
+        api("sendMessage", **params)
+    except Exception as e:
+        print(f"(텔레그램 버튼 보내기 실패) {e}", flush=True)
+        send(chat_id, text + "\n" + "\n".join(f"{t}: {u}" for t, u in buttons), reply_to)
+
+
 def typing(chat_id):
     try:
         api("sendChatAction", chat_id=chat_id, action="typing", timeout=10)

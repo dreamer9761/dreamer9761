@@ -279,6 +279,71 @@ def search(q):
     return "\n".join(out)
 
 
+# ── 텔레그램 버튼으로 여는 페이지용 데이터 (전화·이메일·주소는 넣지 않음) ──
+def page_data():
+    rows, m = _rows()
+    g = lambda r, k: r.get(m[k]) if m.get(k) else None  # noqa: E731
+    out = []
+    for r in rows:
+        done = is_done(r, m)
+        if done and len(out) > 400:
+            continue
+        out.append({"id": g(r, "id") or r["_rowid"], "company": g(r, "customer") or "", "type": g(r, "title") or "",
+                    "status": g(r, "status") or "", "stage": g(r, "stage") or "", "group": g(r, "group") or "",
+                    "waiting": g(r, "waiting") or "", "next": g(r, "note") or g(r, "next") or "",
+                    "due": str(g(r, "due") or "")[:10], "updated": str(g(r, "updated") or "")[:16], "done": done,
+                    "round": g(r, "round") or ""})
+    return {"ok": True, "generated": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "backup_only": bool(conf().get("backup_only")),
+            "today": dt.date.today().isoformat(), "cases": out}
+
+
+def page_case(cid):
+    rows, m = _rows()
+    r = next((x for x in rows if str(x.get(m.get("id"), x["_rowid"])) == str(cid)), None)
+    if not r:
+        return {"ok": False}
+    skip = {"_rowid", "raw_json"}
+    fields = {k: v for k, v in r.items() if k not in skip and v not in (None, "") and len(str(v)) < 2000}
+    timeline, mails = [], 0
+    try:
+        con = snapshot(conf()["db"])
+        timeline = [{"date": d, "stage": st, "content": c, "result": res} for d, st, c, res in con.execute(
+            "SELECT entry_date, stage, content, result FROM timeline_entries WHERE case_id = ? ORDER BY entry_date DESC, seq DESC LIMIT 60", (cid,))]
+        mails = con.execute("SELECT count(*) FROM emails WHERE case_id = ?", (cid,)).fetchone()[0]
+    except sqlite3.Error:
+        pass
+    return {"ok": True, "fields": fields, "timeline": timeline, "mails": mails}
+
+
+def assoc_map():
+    """연관계정 맵: 크몽 회원(닉네임)마다 연결된 판매 계정들 + 계정 상태(정지 유형·정상화 여부). 같은 대표자로 이어진 회원도 표시."""
+    c = conf()
+    if not c.get("db"):
+        sys.exit("PM AI 데이터베이스가 아직 연결되지 않았어요 (python3 pm.py setup).")
+    con = snapshot(c["db"])
+    names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "assoc_links" not in names:
+        return {"ok": False, "error": "연관계정 표(assoc_links)가 없어요."}
+    meta = {}
+    if "account_meta" in names:
+        for acode, stype, reasons, resolved, rdate in con.execute(
+                "SELECT acode, suspension_type, suspension_reasons, resolved, resolved_date FROM account_meta"):
+            meta[acode] = {"stype": stype or "", "reasons": reasons or "", "resolved": bool(resolved) and str(resolved) not in ("0", "N", "false"),
+                           "rdate": rdate or ""}
+    clusters, ceo_to = {}, {}
+    for acode, nick, company, ceo, reason, is_assoc, source in con.execute(
+            "SELECT acode, member_nick, company, ceo, reason, is_assoc, source FROM assoc_links"):
+        key = nick or f"(닉네임 없음) {company or acode}"
+        acc = {"acode": acode or "", "company": company or "", "ceo": ceo or "", "reason": reason or "",
+               "assoc": bool(is_assoc) and str(is_assoc) not in ("0", "N", "false"), "source": source or "", **meta.get(acode, {})}
+        clusters.setdefault(key, []).append(acc)
+        if ceo:
+            ceo_to.setdefault(ceo, set()).add(key)
+    shared = [{"ceo": ceo, "nicks": sorted(n)} for ceo, n in ceo_to.items() if len(n) > 1]  # 같은 대표자가 여러 회원에 걸친 경우
+    out = [{"nick": k, "accounts": v} for k, v in sorted(clusters.items(), key=lambda kv: -len(kv[1]))]
+    return {"ok": True, "generated": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "clusters": out, "shared_ceo": shared}
+
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     cmd = a[0] if a else ""

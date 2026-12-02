@@ -931,6 +931,47 @@ def connect_pm(command=""):
     speak("PM AI 과제 데이터를 연결했어요. 앞으로 '프로젝트 현황'에 함께 나와요.\n" + summary)
 
 
+PAGES_RE = re.compile(r"^/(pm|map|pages)(@\w+)?$|현황\s*(페이지|버튼|판\s*링크)|연관\s*계정\s*맵|과제\s*현황\s*(페이지|버튼)", re.I)
+
+
+def ts_url():
+    """밖에서 용용이 화면을 여는 주소 (Tailscale). 한 번 찾으면 기억."""
+    if MODE.get("ts_url"):
+        return MODE["ts_url"]
+    for ts in ("tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+        try:
+            out = subprocess.run([ts, "status", "--json"], capture_output=True, text=True, timeout=10).stdout
+            name = json.loads(out)["Self"]["DNSName"].rstrip(".")
+            if name:
+                MODE["ts_url"] = f"https://{name}"
+                return MODE["ts_url"]
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            continue
+    return ""
+
+
+def send_pages(text="📊 아래 버튼을 누르면 따로 페이지로 열려요."):
+    """텔레그램에 '과제 현황'·'연관계정 맵' 페이지 버튼 보내기 (Tailscale 연결된 폰 + 용용이 로그인 필요)."""
+    chat = getattr(_local, "telegram", None)
+    url = ts_url()
+    if not url:
+        return speak("밖에서 여는 주소(Tailscale)를 찾지 못했어요. 맥미니에서 Tailscale 이 켜져 있는지 확인해 주세요.")
+    if not chat:
+        return speak(f"과제 현황: {url}/pm.html\n연관계정 맵: {url}/assoc.html")
+    telegram_bot.send_buttons(chat, text + "\n(폰에 Tailscale 이 켜져 있어야 하고, 처음엔 용용이 로그인이 필요해요)",
+                              [("📊 과제 진행 현황", f"{url}/pm.html"), ("🕸️ 연관계정 맵", f"{url}/assoc.html")],
+                              getattr(_local, "telegram_reply", None))
+
+
+def _pm_route(fn):
+    def route(body):
+        try:
+            return fn(body)
+        except SystemExit as e:
+            return {"ok": False, "error": str(e)}
+    return route
+
+
 def project_status():
     data = cases.load()["cases"]
     if not data:
@@ -1852,13 +1893,17 @@ def _handle_command(command, attachments=""):
     if PM_SETUP_RE.search(command):
         threading.Thread(target=connect_pm, args=(command,), daemon=True).start()
         return
+    if PAGES_RE.search(command.strip()):
+        return send_pages()
     if PM_STATUS_RE.search(command) and not PROJECT_RE.search(command):
         try:
-            return speak(pm.status())
+            speak(pm.status())
         except SystemExit as e:
             return speak(f"{e} 맥미니 앞에서 'PM AI 연결해 줘' 라고 해 주세요.")
+        return send_pages("자세한 목록은 버튼을 눌러 보세요.") if getattr(_local, "telegram", None) else None
     if PROJECT_RE.search(command):
-        return speak(project_status())
+        speak(project_status())
+        return send_pages("자세한 목록은 버튼을 눌러 보세요.") if getattr(_local, "telegram", None) and pm.conf().get("db") else None
     if "크몽" not in command and (CASE_ID_RE.search(command) and SEND_RE.search(command)
                                  or re.search(r"안내\s*메일.{0,8}(보내|발송)", command)):
         return send_case_draft(command)
@@ -2286,6 +2331,9 @@ def main():
         FACE.routes["/templates/save"] = templates_save_route
         FACE.routes["/blog"] = blog_route
         FACE.routes["/blog/fill"] = blog_fill_route
+        FACE.routes["/pm/data"] = _pm_route(lambda b: pm.page_data())
+        FACE.routes["/pm/case"] = _pm_route(lambda b: pm.page_case(b.get("id")))
+        FACE.routes["/assoc/data"] = _pm_route(lambda b: pm.assoc_map())
         try:
             FACE.start()
         except OSError:  # 이미 다른 창에서 용용이가 켜져 있음 → 캐릭터 창만 다시 열고 끝냄
@@ -2312,6 +2360,12 @@ def main():
     if telegram_bot.token():
         threading.Thread(target=telegram_bot.poll, args=(telegram_message, log), daemon=True).start()
         log("텔레그램: 대답 켜짐 (등록한 사람만)")
+        try:  # 텔레그램 입력칸 옆 메뉴(/)에 페이지 버튼 명령 등록
+            telegram_bot.api("setMyCommands", timeout=10, commands=[
+                {"command": "pm", "description": "과제 진행 현황 · 연관계정 맵 페이지 열기"},
+                {"command": "map", "description": "연관계정 맵 페이지 열기"}])
+        except Exception:
+            pass
     threading.Thread(target=music_watch, daemon=True).start()
     if IDLE_MIN > 0:
         threading.Thread(target=idle_watch, daemon=True).start()

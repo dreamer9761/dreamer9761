@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>연관계정 맵 · 스마트로보코리아</title>
+<link rel="icon" href="icon.png">
+<style>
+  :root { --blue:#1f4fa8; --sky:#e8eef9; --ink:#1d2433; --muted:#66708a; --line:#dfe5f1; --bg:#f6f8fc; --red:#c01f2f; --green:#1f9e6c; --gray:#9aa3b8; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:#fff; border-bottom:1px solid var(--line); padding:12px 16px; }
+  header h1 { margin:0; font-size:18px; color:var(--blue); } header small { color:var(--muted); }
+  nav a { margin-right:12px; font-size:13px; color:var(--blue); }
+  main { max-width:1000px; margin:0 auto; padding:14px 16px 40px; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .bar input { flex:1; min-width:200px; padding:9px 12px; border:1.5px solid var(--line); border-radius:10px; font:inherit; }
+  .legend { font-size:13px; color:var(--muted); } .legend i { display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 4px 0 10px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
+  .cl { background:#fff; border:1px solid var(--line); border-radius:14px; padding:12px; }
+  .cl h3 { margin:0; font-size:16px; } .cl .meta { color:var(--muted); font-size:13px; }
+  svg { width:100%; height:auto; display:block; margin:6px 0; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td { border-top:1px solid var(--line); padding:4px 3px; vertical-align:top; }
+  .ok { color:var(--green); } .bad { color:var(--red); }
+  .shared { background:#fff7e6; border:1px solid #f3d9a4; border-radius:12px; padding:10px 12px; margin-bottom:12px; font-size:14px; }
+  .empty { color:var(--muted); text-align:center; padding:30px; }
+  .login { background:#fff; border:1px solid var(--line); border-radius:14px; padding:20px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🕸️ 연관계정 맵 <small id="gen"></small></h1>
+  <nav><a href="pm.html">과제 현황</a><a href="assoc.html">연관계정 맵</a><a href="/">용용이</a></nav>
+</header>
+<main>
+  <div class="bar"><input id="q" placeholder="닉네임·회사·계정번호·대표자 검색">
+    <span class="legend"><i style="background:var(--green)"></i>정상화<i style="background:var(--red)"></i>정지<i style="background:var(--gray)"></i>정보 없음</span></div>
+  <div id="shared"></div>
+  <div class="grid" id="grid"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const post = (path) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Yongyong": "1" }, body: "{}" })
+  .then((r) => { if (r.status === 401 || r.status === 403) throw new Error("login"); return r.json(); });
+let D = null;
+const color = (a) => a.resolved ? "var(--green)" : (a.stype || a.reasons ? "var(--red)" : "var(--gray)");
+
+function star(c) {  // 가운데 = 크몽 회원(닉네임), 둘레 = 연결된 판매 계정
+  const n = c.accounts.length, W = 300, H = n > 6 ? 230 : 190, cx = W / 2, cy = H / 2, R = Math.min(cx, cy) - 34;
+  const pts = c.accounts.map((a, i) => { const t = (i / n) * Math.PI * 2 - Math.PI / 2; return [cx + R * Math.cos(t), cy + R * Math.sin(t), a]; });
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(c.nick)} 연관 계정 ${n}개">
+    ${pts.map(([x, y, a]) => `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${a.assoc ? "#1f4fa8" : "#c8d0e0"}" stroke-width="${a.assoc ? 2 : 1}" ${a.assoc ? "" : 'stroke-dasharray="4 3"'}/>`).join("")}
+    <circle cx="${cx}" cy="${cy}" r="24" fill="#1f4fa8"/><text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="10" fill="#fff">${esc(c.nick.slice(0, 6))}</text>
+    ${pts.map(([x, y, a]) => `<g><title>${esc(a.acode)} ${esc(a.company)} ${esc(a.stype)}</title><circle cx="${x}" cy="${y}" r="11" fill="${color(a)}"/>
+      <text x="${x}" y="${y + 24}" text-anchor="middle" font-size="9" fill="#1d2433">${esc((a.acode || a.company).slice(-8))}</text></g>`).join("")}
+  </svg>`;
+}
+function render(q = "") {
+  q = q.toLowerCase();
+  const cls = D.clusters.filter((c) => !q || (c.nick + " " + c.accounts.map((a) => [a.acode, a.company, a.ceo, a.reason, a.stype].join(" ")).join(" ")).toLowerCase().includes(q));
+  $("shared").innerHTML = D.shared_ceo.length && !q ? `<div class="shared">⚠️ 같은 대표자가 여러 회원에 걸친 경우 ${D.shared_ceo.length}건: ` +
+    D.shared_ceo.slice(0, 12).map((s) => `<b>${esc(s.ceo)}</b> (${s.nicks.map(esc).join(", ")})`).join(" · ") + "</div>" : "";
+  $("grid").innerHTML = cls.slice(0, 200).map((c) => {
+    const bad = c.accounts.filter((a) => !a.resolved && (a.stype || a.reasons)).length, ok = c.accounts.filter((a) => a.resolved).length;
+    return `<div class="cl"><h3>${esc(c.nick)}</h3><div class="meta">계정 ${c.accounts.length}개 · <span class="ok">정상화 ${ok}</span> · <span class="bad">정지 ${bad}</span></div>
+      ${star(c)}<table>${c.accounts.map((a) => `<tr><td>${esc(a.acode)}</td><td>${esc(a.company)}<br><span class="meta">${esc(a.ceo)}</span></td>
+        <td class="${a.resolved ? "ok" : (a.stype || a.reasons) ? "bad" : ""}">${a.resolved ? "정상화 " + esc(a.rdate) : esc(a.stype || a.reasons || "-")}</td></tr>`).join("")}</table></div>`;
+  }).join("") || `<div class="empty">해당하는 연관계정이 없어요.</div>`;
+}
+$("q").oninput = (e) => render(e.target.value.trim());
+post("/assoc/data").then((d) => {
+  if (!d.ok) throw new Error(d.error || "fail");
+  D = d; $("gen").textContent = `${d.generated} 기준 · 회원 ${d.clusters.length}명`; render();
+}).catch((e) => {
+  $("grid").innerHTML = e.message === "login" ? `<div class="login">용용이 로그인이 필요해요.<br><br><a href="/">로그인하기</a> → 로그인 후 이 페이지를 다시 열어 주세요.</div>`
+    : `<div class="empty">불러오지 못했어요: ${esc(e.message)}<br>맥미니에서 'PM AI 연결해 줘' 를 먼저 해 주세요.</div>`;
+});
+</script>
+</body>
+</html>
