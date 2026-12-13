@@ -6,13 +6,20 @@ PM AI 의 DB 는 절대 고치지 않는다. 읽을 때는 data/cache 로 복사
                                                     (기본 /Volumes/srpm — NAS 의 PM AI 폴더)
   python3 assoc_engine.py text [검색어]             회원별 연관정지 현황 요약 (검색어: 닉네임·회사·계정번호·대표자)
   python3 assoc_engine.py json                      화면용 데이터(JSON) 그대로 출력
-  python3 assoc_engine.py serve [포트]              연관계정 맵 화면 열기 → http://127.0.0.1:18767/assoc.html"""
+  python3 assoc_engine.py serve [포트] [--lan]      연관계정 맵 화면 열기 → http://127.0.0.1:18767/ (로그인 필요)
+                                                    --lan: 같은 사무실 네트워크의 다른 PC 에서도 접속
+  python3 assoc_engine.py passwd 아이디 비밀번호      로그인 계정 만들기·비밀번호 바꾸기 (기본 계정 ceo1)
+  python3 assoc_engine.py deluser 아이디             로그인 계정 지우기"""
 import datetime as dt
+import hashlib
+import hmac
 import json
 import re
+import secrets
 import shutil
 import sqlite3
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,6 +30,10 @@ WEB = HERE / "web"
 DEFAULT_ROOT = "/Volumes/srpm"
 SKIP_DB = {"access.db"}  # 접속 권한 DB 는 연관계정과 무관
 PORT = 18767  # 용용이 본체 8765, 미니앱 18766 과 겹치지 않게
+USERS = HERE / "users.json"  # 로그인 계정 (비밀번호는 해시로만 저장)
+SESSION_AGE = 12 * 3600
+_sessions = {}  # 토큰 → (아이디, 만료 시각)
+_fails = {}  # 접속 주소 → (실패 횟수, 마지막 실패 시각)
 
 
 def conf():
@@ -196,30 +207,105 @@ def assoc_text(q=""):
     return "\n".join(lines)
 
 
-FILES = {"assoc.html": "text/html", "icon.png": "image/png"}
+def _hash(pw, salt):
+    return hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200_000).hex()
+
+
+def users():
+    try:
+        return json.loads(USERS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def passwd(uid, pw):
+    u = users()
+    salt = secrets.token_hex(16)
+    u[uid] = {"salt": salt, "hash": _hash(pw, salt)}
+    USERS.write_text(json.dumps(u, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
+def check_login(uid, pw):
+    rec = users().get(uid)
+    return bool(rec) and hmac.compare_digest(_hash(pw, rec["salt"]), rec["hash"])
+
+
+def new_session(uid):
+    tok = secrets.token_urlsafe(32)
+    _sessions[tok] = (uid, time.time() + SESSION_AGE)
+    return tok
+
+
+def session_user(cookie):
+    for part in (cookie or "").split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == "assoc_sid":
+            hit = _sessions.get(v)
+            if hit and hit[1] > time.time():
+                return hit[0]
+    return None
+
+
+FILES = {"assoc.html": "text/html", "login.html": "text/html", "icon.png": "image/png"}
+PUBLIC = {"login.html", "icon.png"}  # 로그인 없이 열리는 것
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", headers=()):
         self.send_response(code)
+        for k, v in headers:
+            self.send_header(k, v)
         self.send_header("Content-Type", ctype + ("; charset=utf-8" if not ctype.startswith("image/") else ""))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
+    def _user(self):
+        return session_user(self.headers.get("Cookie"))
+
     def do_GET(self):
         name = self.path.split("?")[0].lstrip("/") or "assoc.html"
         if name not in FILES:
             return self._send(404, b"{}")
+        if name not in PUBLIC and not self._user():
+            return self._send(302, b"", "text/plain", [("Location", "/login.html")])
         self._send(200, (WEB / name).read_bytes(), FILES[name])
 
+    def _login(self):
+        ip = self.client_address[0]
+        n, last = _fails.get(ip, (0, 0))
+        if n >= 5 and time.time() - last < 300:  # 5번 틀리면 5분 쉬기
+            return self._send(429, '{"ok": false, "error": "5번 틀려서 5분 뒤에 다시 해 주세요."}'.encode())
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(min(length, 10_000)) or b"{}")
+        except ValueError:
+            body = {}
+        uid, pw = str(body.get("id", "")).strip(), str(body.get("pw", ""))
+        if not check_login(uid, pw):
+            _fails[ip] = (n + 1 if time.time() - last < 300 else 1, time.time())
+            return self._send(401, '{"ok": false, "error": "아이디나 비밀번호가 맞지 않아요."}'.encode())
+        _fails.pop(ip, None)
+        cookie = f"assoc_sid={new_session(uid)}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_AGE}"
+        self._send(200, b'{"ok": true}', headers=[("Set-Cookie", cookie)])
+
     def do_POST(self):
+        if self.path == "/login":
+            return self._login()
+        if self.path == "/logout":
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "assoc_sid":
+                    _sessions.pop(v, None)
+            return self._send(200, b'{"ok": true}', headers=[("Set-Cookie", "assoc_sid=; Path=/; Max-Age=0")])
         if self.path != "/assoc/data":
             return self._send(404, b"{}")
+        if not self._user():
+            return self._send(401, b'{"ok": false, "error": "login"}')
         try:
             result = assoc_map()
         except SystemExit as e:
@@ -229,10 +315,20 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, json.dumps(result, ensure_ascii=False, default=str).encode())
 
 
-def serve(port=PORT):
-    # 이 기계 안에서만 열림 (회원·대표자 정보가 있으니 바깥에 그대로 열지 말 것)
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"연관계정 맵: http://127.0.0.1:{port}/assoc.html  (끄기: Ctrl+C)")
+def serve(port=PORT, lan=False):
+    # 기본은 이 기계 안에서만. --lan 이면 사무실 네트워크에도 열림 (인터넷 공유기 포트포워딩은 하지 말 것)
+    if not users():
+        sys.exit("로그인 계정이 없어요: python3 assoc_engine.py passwd 아이디 비밀번호")
+    srv = ThreadingHTTPServer(("0.0.0.0" if lan else "127.0.0.1", port), Handler)
+    print(f"연관계정 맵: http://127.0.0.1:{port}/  (끄기: Ctrl+C)")
+    if lan:
+        import socket
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("10.255.255.255", 1))
+                print(f"다른 PC 에서: http://{s.getsockname()[0]}:{port}/")
+        except OSError:
+            pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -251,6 +347,14 @@ if __name__ == "__main__":
     elif cmd == "json":
         print(json.dumps(assoc_map(), ensure_ascii=False, indent=1, default=str))
     elif cmd == "serve":
-        serve(int(a[1]) if len(a) > 1 else PORT)
+        nums = [x for x in a[1:] if x.isdigit()]
+        serve(int(nums[0]) if nums else PORT, "--lan" in a)
+    elif cmd == "passwd" and len(a) == 3:
+        passwd(a[1], a[2])
+        print(f"✅ 계정 {a[1]} 저장 (켜져 있는 serve 에도 바로 적용)")
+    elif cmd == "deluser" and len(a) == 2:
+        u = users()
+        print(f"✅ {a[1]} 삭제" if u.pop(a[1], None) else "그런 계정이 없어요.")
+        USERS.write_text(json.dumps(u, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     else:
         print(__doc__)

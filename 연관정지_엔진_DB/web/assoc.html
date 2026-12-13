@@ -31,7 +31,7 @@
 <body>
 <header>
   <h1>🕸️ 연관계정 맵 <small id="gen"></small></h1>
-  <nav><a href="assoc.html">연관계정 맵</a></nav>
+  <nav><a href="assoc.html">연관계정 맵</a><a href="#" id="logout">로그아웃</a></nav>
 </header>
 <main>
   <div class="bar"><input id="q" placeholder="닉네임·회사·계정번호·대표자 검색">
@@ -70,12 +70,13 @@ function render(q = "") {
         <td class="${a.resolved ? "ok" : (a.stype || a.reasons || a.mail_status) ? "bad" : ""}">${a.resolved ? "정상화 " + esc(a.rdate) : esc(a.stype || a.reasons || a.mail_status || "-")}${!a.resolved && a.days ? `<br><span class="meta">${esc(a.days)}</span>` : ""}</td></tr>`).join("")}</table></div>`;
   }).join("") || `<div class="empty">해당하는 연관계정이 없어요.</div>`;
 }
+$("logout").onclick = (e) => { e.preventDefault(); fetch("/logout", { method: "POST" }).then(() => location.replace("login.html")); };
 $("q").oninput = (e) => render(e.target.value.trim());
 post("/assoc/data").then((d) => {
   if (!d.ok) throw new Error(d.error || "fail");
   D = d; $("gen").textContent = `${d.generated} 기준 · 회원 ${d.clusters.length}명 · 계정 ${d.accounts}개${d.backup ? " · 백업(" + d.source + ")" : ""}`; render();
 }).catch((e) => {
-  $("grid").innerHTML = e.message.startsWith("tg") ? `<div class="login">${TG.message(+e.message.slice(2))}</div>` : e.message === "login" ? `<div class="login">용용이 로그인이 필요해요.<br><br><a href="/">로그인하기</a> → 로그인 후 이 페이지를 다시 열어 주세요.</div>`
+  $("grid").innerHTML = e.message.startsWith("tg") ? `<div class="login">${TG.message(+e.message.slice(2))}</div>` : e.message === "login" ? `<div class="login">로그인이 필요해요.<br><br><a href="login.html">로그인하기</a></div>`
     : `<div class="empty">불러오지 못했어요: ${esc(e.message)}<br>python3 assoc_engine.py setup 으로 DB 를 먼저 연결해 주세요.</div>`;
 });
 </script>
